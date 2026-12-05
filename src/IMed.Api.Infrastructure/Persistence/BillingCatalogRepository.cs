@@ -133,6 +133,9 @@ public sealed class BillingCatalogRepository(AppDbContext db) : IBillingCatalogR
         db.PriceLists.AsNoTracking()
             .FirstOrDefaultAsync(x => x.OrganizationId == organizationId && x.Id == id, ct);
 
+    public Task<PriceList?> GetPriceListForUpdateAsync(Guid organizationId, Guid id, CancellationToken ct = default) =>
+        db.PriceLists.FirstOrDefaultAsync(x => x.OrganizationId == organizationId && x.Id == id, ct);
+
     public Task<bool> PriceListCodeExistsAsync(Guid organizationId, string code, CancellationToken ct = default)
     {
         var c = code.Trim().ToUpperInvariant();
@@ -161,6 +164,23 @@ public sealed class BillingCatalogRepository(AppDbContext db) : IBillingCatalogR
     public async Task AddPriceListItemAsync(PriceListItem item, CancellationToken ct = default)
     {
         db.PriceListItems.Add(item);
+        await db.SaveChangesAsync(ct);
+    }
+
+    public async Task<IReadOnlyList<PriceListItem>> ListPricesForItemForUpdateAsync(
+        Guid organizationId, Guid priceListId, Guid billableItemId, CancellationToken ct = default) =>
+        await db.PriceListItems
+            .Where(x => x.OrganizationId == organizationId
+                        && x.PriceListId == priceListId
+                        && x.BillableItemId == billableItemId)
+            .ToListAsync(ct);
+
+    public async Task SavePriceChangesAsync(PriceListItem? added, CancellationToken ct = default)
+    {
+        if (added is not null)
+        {
+            db.PriceListItems.Add(added);
+        }
         await db.SaveChangesAsync(ct);
     }
 

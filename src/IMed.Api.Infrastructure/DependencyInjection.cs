@@ -528,6 +528,9 @@ public static class DependencyInjection
         services.AddScoped<CreatePriceListHandler>();
         services.AddScoped<ListPriceListItemsHandler>();
         services.AddScoped<SetPriceHandler>();
+        services.AddScoped<RemovePriceHandler>();
+        services.AddScoped<UpdatePriceListHandler>();
+        services.AddScoped<GetPriceListEditorHandler>();
 
         // Cuentas y captura de cargos (FAC-4).
         services.AddScoped<OpenAccountHandler>();

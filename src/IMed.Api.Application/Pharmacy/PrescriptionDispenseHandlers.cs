@@ -119,7 +119,7 @@ public sealed class PrescriptionQueueHandler(
                 var cobrable = item.BillableItemId is { } bid ? await catalog.GetItemAsync(organizationId, bid, ct) : null;
                 lista.Add(new DispenseCandidateDto(
                     item.Id, item.Code, item.Name, item.BaseUnit, item.Medication?.AtcCode, usable,
-                    cobrable?.DefaultPrice, cobrable?.PricePending ?? true, item.Sellable));
+                    await PrecioEnSedeAsync(cobrable, hoy, sede, ct), cobrable?.PricePending ?? true, item.Sellable));
             }
             candidatosPorAtc[atc] = lista = lista.OrderByDescending(c => c.Usable).ThenBy(c => c.Name).ToList();
             return lista;
@@ -171,9 +171,23 @@ public sealed class PrescriptionQueueHandler(
             var cobrable = item.BillableItemId is { } bid ? await catalog.GetItemAsync(organizationId, bid, ct) : null;
             lista.Add(new DispenseCandidateDto(
                 item.Id, item.Code, item.Name, item.BaseUnit, item.Medication?.AtcCode, usable,
-                cobrable?.DefaultPrice, cobrable?.PricePending ?? true, item.Sellable));
+                await PrecioEnSedeAsync(cobrable, hoy, bodega.LocationId, ct), cobrable?.PricePending ?? true, item.Sellable));
         }
         return lista;
+    }
+
+    /// <summary>
+    /// Precio que va a cobrar la caja de esta sede: el del tarifario que rija, no el precio base
+    /// del catálogo. Si no, la farmacia de San Pedro Sula mostraría un precio y cobraría otro.
+    /// </summary>
+    private async Task<decimal?> PrecioEnSedeAsync(
+        Domain.Billing.Catalog.BillableItem? cobrable, DateOnly hoy, Guid? sede, CancellationToken ct)
+    {
+        if (cobrable is null || cobrable.PricePending)
+        {
+            return cobrable?.DefaultPrice;
+        }
+        return (await catalog.ResolvePriceAsync(cobrable, hoy, sede, ct: ct)).Price;
     }
 }
 

@@ -123,9 +123,14 @@ public sealed class CaptureChargeHandler(
             return ChargeCaptureResult.Duplicate(ChargeMapper.ToDto(existente));
         }
 
+        // Sede del servicio (FAC-9): la que diga el origen —la orden de laboratorio sabe dónde se
+        // admitió— o la sede activa de quien registra el cargo, que es donde está atendiendo. Se
+        // resuelve antes del precio porque cada sede puede tener su tarifario.
+        var sede = cmd.LocationId
+            ?? await activeLocation.HandleAsync(cmd.OrganizationId, cmd.RequestedByUserId, null, ct);
+
         var today = clock.Today();
-        var candidatos = await catalog.GetPriceCandidatesAsync(cmd.OrganizationId, item.Id, ct);
-        var precio = PriceResolver.Resolve(item, candidatos, today, cmd.PayerContractId);
+        var precio = await catalog.ResolvePriceAsync(item, today, sede, cmd.PayerContractId, ct);
 
         var tributo = await fiscal.GetTaxCodeAsync(cmd.OrganizationId, item.TaxCodeId, ct);
         if (tributo is null)
@@ -155,11 +160,6 @@ public sealed class CaptureChargeHandler(
                 return ChargeCaptureResult.Reject(rechazo);
             }
         }
-
-        // Sede del servicio (FAC-9): la que diga el origen —la orden de laboratorio sabe dónde se
-        // admitió— o la sede activa de quien registra el cargo, que es donde está atendiendo.
-        var sede = cmd.LocationId
-            ?? await activeLocation.HandleAsync(cmd.OrganizationId, cmd.RequestedByUserId, null, ct);
 
         var cargo = BillingCharge.Capture(
             cmd.OrganizationId, cuenta.Id, item.Id, item.Name,

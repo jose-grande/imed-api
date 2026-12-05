@@ -30,6 +30,16 @@ public sealed class PriceList
     /// </summary>
     public int Priority { get; private set; }
 
+    /// <summary>
+    /// Sede donde rige la lista. Null = toda la organización, que es como funcionaban todas las
+    /// listas antes de esta columna.
+    ///
+    /// <para>Existe porque una clínica con sedes en varias ciudades no cobra lo mismo en cada una:
+    /// la consulta vale distinto en Tegucigalpa que en San Pedro Sula. Sin esto había que abrir una
+    /// organización por ciudad y perder el expediente compartido.</para>
+    /// </summary>
+    public Guid? LocationId { get; private set; }
+
     public DateOnly ValidFrom { get; private set; }
     public DateOnly? ValidTo { get; private set; }
     public bool Active { get; private set; } = true;
@@ -48,7 +58,8 @@ public sealed class PriceList
         int priority = 0,
         string currency = "HNL",
         Guid? payerContractId = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        Guid? locationId = null)
     {
         if (string.IsNullOrWhiteSpace(code))
         {
@@ -74,6 +85,7 @@ public sealed class PriceList
             Currency = string.IsNullOrWhiteSpace(currency) ? "HNL" : currency.Trim().ToUpperInvariant(),
             PayerContractId = payerContractId,
             Priority = priority,
+            LocationId = locationId == Guid.Empty ? null : locationId,
             ValidFrom = validFrom,
             ValidTo = validTo,
             Active = true,
@@ -85,6 +97,14 @@ public sealed class PriceList
     public bool IsInEffectOn(DateOnly day) =>
         Active && day >= ValidFrom && (ValidTo is not { } end || day <= end);
 
+    /// <summary>
+    /// Rige en esa sede: la lista es de toda la organización o es de esa sede. Sin sede conocida
+    /// solo aplican las de toda la organización: cobrar la tarifa de otra ciudad sería un error
+    /// silencioso.
+    /// </summary>
+    public bool AppliesAt(Guid? locationId) =>
+        LocationId is null || (locationId is { } sede && LocationId == sede);
+
     public void Close(DateOnly lastDay, TimeProvider? timeProvider = null)
     {
         if (lastDay < ValidFrom)
@@ -93,6 +113,30 @@ public sealed class PriceList
                 "El cierre no puede ser anterior al inicio de la vigencia.", nameof(lastDay));
         }
         ValidTo = lastDay;
+        UpdatedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
+    }
+
+    /// <summary>
+    /// Corrige lo que se puede corregir de una lista: nombre, prioridad y hasta cuándo rige.
+    ///
+    /// <para>El tipo, la sede, la moneda y el inicio no se tocan: cambiarlos reinterpreta lo que ya
+    /// se cobró con esta lista. Para eso se cierra y se crea otra.</para>
+    /// </summary>
+    /// <param name="validTo">Último día en que rige; null = sin fin.</param>
+    public void Update(string name, int priority, DateOnly? validTo, TimeProvider? timeProvider = null)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            throw new ArgumentException("El nombre del tarifario es obligatorio.", nameof(name));
+        }
+        if (validTo is { } end && end < ValidFrom)
+        {
+            throw new ArgumentException(
+                "La vigencia no puede terminar antes de empezar.", nameof(validTo));
+        }
+        Name = name.Trim();
+        Priority = priority;
+        ValidTo = validTo;
         UpdatedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
     }
 
@@ -188,9 +232,51 @@ public sealed class PriceListItem
     public bool IsInEffectOn(DateOnly day) =>
         day >= ValidFrom && (ValidTo is not { } end || day <= end);
 
+    /// <summary>
+    /// Anulado: termina antes de empezar, así que no rige ningún día. Es como queda un precio que
+    /// se reemplazó o se quitó antes de entrar en vigencia; se conserva para la auditoría.
+    /// </summary>
+    public bool IsVoided => ValidTo is { } end && end < ValidFrom;
+
     public void Close(DateOnly lastDay, TimeProvider? timeProvider = null)
     {
         ValidTo = lastDay;
         UpdatedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
+    }
+
+    /// <summary>
+    /// Corrige el precio que empieza ese mismo día, en lugar de crear otro: la lista admite un solo
+    /// precio por cobrable y fecha de inicio. Es el error de captura que se arregla en el momento
+    /// (un cero de más); lo ya cobrado no cambia porque cada cargo guarda su precio.
+    /// </summary>
+    public void Correct(
+        decimal price, decimal? minPrice, decimal? discountPctMax, DateOnly? validTo,
+        TimeProvider? timeProvider = null)
+    {
+        var molde = Create(OrganizationId, PriceListId, BillableItemId, price, ValidFrom, validTo,
+            minPrice, discountPctMax, timeProvider);
+        Price = molde.Price;
+        MinPrice = molde.MinPrice;
+        DiscountPctMax = molde.DiscountPctMax;
+        ValidTo = molde.ValidTo;
+        UpdatedAt = molde.UpdatedAt;
+    }
+
+    /// <summary>
+    /// Deja de regir a partir de <paramref name="day"/>: si ya había empezado, termina el día
+    /// anterior; si empezaba ese día o después, queda anulado. Devuelve false si ya no regía desde
+    /// ese día y no hubo nada que cambiar.
+    ///
+    /// <para>No se borra: un precio que rigió explica los cargos que se cobraron con él.</para>
+    /// </summary>
+    public bool EndBefore(DateOnly day, TimeProvider? timeProvider = null)
+    {
+        if (IsVoided || (ValidTo is { } end && end < day))
+        {
+            return false;
+        }
+        ValidTo = ValidFrom >= day ? ValidFrom.AddDays(-1) : day.AddDays(-1);
+        UpdatedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
+        return true;
     }
 }

@@ -919,6 +919,7 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
             e.Property(x => x.Currency).HasMaxLength(3).IsRequired();
             e.Property(x => x.PayerContractId);
             e.Property(x => x.Priority).IsRequired();
+            e.Property(x => x.LocationId);
             e.Property(x => x.ValidFrom).IsRequired();
             e.Property(x => x.ValidTo);
             e.Property(x => x.Active).IsRequired();

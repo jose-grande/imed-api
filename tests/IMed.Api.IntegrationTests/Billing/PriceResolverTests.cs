@@ -27,11 +27,13 @@ public sealed class PriceResolverTests
         int priority = 0,
         Guid? payerContractId = null,
         DateOnly? itemFrom = null,
-        DateOnly? itemTo = null)
+        DateOnly? itemTo = null,
+        Guid? locationId = null)
     {
         var lista = PriceList.Create(
             Org, $"L{kind}{price}{priority}", $"Lista {kind}", kind,
-            from ?? new DateOnly(2026, 1, 1), to, priority, payerContractId: payerContractId);
+            from ?? new DateOnly(2026, 1, 1), to, priority, payerContractId: payerContractId,
+            locationId: locationId);
         var precio = PriceListItem.Create(
             Org, lista.Id, item.Id, price,
             itemFrom ?? new DateOnly(2026, 1, 1), itemTo);
@@ -161,6 +163,87 @@ public sealed class PriceResolverTests
         PriceResolver.Resolve(item, todas.Take(3).ToArray(), Hoy).Source.Should().Be(PriceSource.PromotionalList);
         PriceResolver.Resolve(item, todas.Take(2).ToArray(), Hoy).Source.Should().Be(PriceSource.EmployeeList);
         PriceResolver.Resolve(item, todas.Take(1).ToArray(), Hoy).Source.Should().Be(PriceSource.PublicList);
+    }
+
+    private static readonly Guid Tegucigalpa = Guid.NewGuid();
+    private static readonly Guid SanPedroSula = Guid.NewGuid();
+
+    [Fact]
+    public void CadaSedeCobraSuLista_yLaGeneralQuedaParaLasDemas()
+    {
+        // El caso que bloqueaba a la clínica: la consulta vale distinto en cada ciudad.
+        var item = Item(500m);
+        var general = Candidato(item, PriceListKind.Public, 600m);
+        var sps = Candidato(item, PriceListKind.Public, 550m, locationId: SanPedroSula);
+
+        var enSps = PriceResolver.Resolve(item, [general, sps], Hoy, locationId: SanPedroSula);
+        enSps.Price.Should().Be(550m, "en la misma categoría la lista de la sede gana sobre la general");
+        enSps.PriceListId.Should().Be(sps.List.Id);
+
+        var enTgu = PriceResolver.Resolve(item, [general, sps], Hoy, locationId: Tegucigalpa);
+        enTgu.Price.Should().Be(600m, "Tegucigalpa no tiene lista propia: rige la general");
+    }
+
+    [Fact]
+    public void LaListaDeOtraSede_nuncaSeAplica()
+    {
+        // Ni siquiera sin sede conocida: cobrar la tarifa de otra ciudad sería un error silencioso.
+        var item = Item(500m);
+        var sps = Candidato(item, PriceListKind.Public, 550m, locationId: SanPedroSula);
+
+        PriceResolver.Resolve(item, [sps], Hoy, locationId: Tegucigalpa).Source
+            .Should().Be(PriceSource.ItemDefault);
+        PriceResolver.Resolve(item, [sps], Hoy).Source
+            .Should().Be(PriceSource.ItemDefault);
+    }
+
+    [Fact]
+    public void ElTipoPesaMasQueLaSede_unConvenioGeneralGanaSobreLaPublicaDeLaSede()
+    {
+        // Un convenio con la aseguradora negociado para toda la red no se pierde en San Pedro Sula
+        // porque la sede tenga su lista pública.
+        var item = Item(500m);
+        var contrato = Guid.NewGuid();
+        var convenio = Candidato(item, PriceListKind.Agreement, 400m, payerContractId: contrato);
+        var sps = Candidato(item, PriceListKind.Public, 550m, locationId: SanPedroSula);
+
+        var r = PriceResolver.Resolve(item, [convenio, sps], Hoy, contrato, SanPedroSula);
+
+        r.Price.Should().Be(400m);
+        r.Source.Should().Be(PriceSource.AgreementList);
+    }
+
+    [Fact]
+    public void DosPreciosDelMismoItemEnLaMismaLista_ganaElMasReciente()
+    {
+        // Datos anteriores al reemplazo automático: fijar dos veces dejaba los dos vigentes y
+        // decidía el orden en que la base devolvía las filas.
+        var item = Item(500m);
+        var lista = PriceList.Create(Org, "PUB", "Pública", PriceListKind.Public, new DateOnly(2026, 1, 1));
+        var viejo = PriceListItem.Create(Org, lista.Id, item.Id, 450m, new DateOnly(2026, 1, 1));
+        var nuevo = PriceListItem.Create(Org, lista.Id, item.Id, 480m, new DateOnly(2026, 6, 1));
+
+        PriceResolver.Resolve(item, [new(lista, nuevo), new(lista, viejo)], Hoy).Price.Should().Be(480m);
+        PriceResolver.Resolve(item, [new(lista, viejo), new(lista, nuevo)], Hoy).Price.Should().Be(480m);
+    }
+
+    [Fact]
+    public void UnPrecioQuitado_dejaDeRegirDesdeEseDia_yUnoQueNoHabiaEmpezadoQuedaAnulado()
+    {
+        var item = Item(500m);
+        var lista = PriceList.Create(Org, "PUB", "Pública", PriceListKind.Public, new DateOnly(2026, 1, 1));
+        var vigente = PriceListItem.Create(Org, lista.Id, item.Id, 450m, new DateOnly(2026, 1, 1));
+        var futuro = PriceListItem.Create(Org, lista.Id, item.Id, 470m, Hoy.AddDays(3));
+
+        vigente.EndBefore(Hoy).Should().BeTrue();
+        vigente.ValidTo.Should().Be(Hoy.AddDays(-1));
+        vigente.IsInEffectOn(Hoy.AddDays(-1)).Should().BeTrue("lo de ayer no se reescribe");
+        vigente.IsInEffectOn(Hoy).Should().BeFalse();
+
+        futuro.EndBefore(Hoy).Should().BeTrue();
+        futuro.IsVoided.Should().BeTrue();
+
+        vigente.EndBefore(Hoy).Should().BeFalse("ya no regía: no hay nada que cambiar");
     }
 
     [Fact]

@@ -171,7 +171,7 @@ public sealed class CounterSaleHandler(
             {
                 continue;
             }
-            var precio = c.Item.PricePending == true ? null : await prices.HandleAsync(organizationId, c.Item.Id, null, ct);
+            var precio = c.Item.PricePending == true ? null : await prices.HandleAsync(organizationId, c.Item.Id, locationId: c.LocationId, ct: ct);
             items.Add(new SellableItemDto(
                 "consultation", c.AppointmentId, c.Item.Name, null, c.Item.Id, precio?.Price,
                 precio is null, c.AppointmentId, c.Start));
@@ -271,7 +271,7 @@ public sealed class CounterSaleHandler(
             foreach (var a in articulos.Where(a => a.Sellable))
             {
                 var cobrable = a.BillableItemId is { } bid ? await billingCatalog.GetItemAsync(organizationId, bid, ct) : null;
-                var precio = cobrable is null || cobrable.PricePending ? null : await prices.HandleAsync(organizationId, cobrable.Id, null, ct);
+                var precio = cobrable is null || cobrable.PricePending ? null : await prices.HandleAsync(organizationId, cobrable.Id, userId: userId, ct: ct);
                 resultado.Add(new SellableItemDto(
                     "product", a.Code, a.Name, null, cobrable?.Id, precio?.Price, precio is null, StockItemId: a.Id));
             }
@@ -491,7 +491,7 @@ public sealed class CounterSaleHandler(
         {
             return new CounterSaleQuoteLine(esPanel ? "panel" : "exam", nombre, 1m, null, null, true, null);
         }
-        var precio = await prices.HandleAsync(org, item.Id, null, ct);
+        var precio = await prices.HandleAsync(org, item.Id, ct: ct);
         return new CounterSaleQuoteLine(esPanel ? "panel" : "exam", nombre, 1m, precio?.Price, precio?.Price, false, null);
     }
 
@@ -525,7 +525,7 @@ public sealed class CounterSaleHandler(
         {
             return new CounterSaleQuoteLine("procedure", item.Name, p.Quantity, null, null, true, null);
         }
-        var precio = await prices.HandleAsync(org, item.Id, null, ct);
+        var precio = await prices.HandleAsync(org, item.Id, ct: ct);
         var total = precio is null ? (decimal?)null : Math.Round(precio.Price * p.Quantity, 2, MidpointRounding.AwayFromZero);
         return new CounterSaleQuoteLine("procedure", item.Name, p.Quantity, precio?.Price, total, false, null);
     }

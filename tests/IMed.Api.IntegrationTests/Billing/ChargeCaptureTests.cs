@@ -4,6 +4,7 @@ using IMed.Api.Application.Billing;
 using IMed.Api.Domain.Billing;
 using IMed.Api.Domain.Billing.Accounts;
 using IMed.Api.Domain.Billing.Catalog;
+using IMed.Api.Infrastructure.Persistence;
 using IMed.Api.IntegrationTests.Infrastructure;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -168,6 +169,62 @@ public sealed class ChargeCaptureTests(ImedApiFixture fixture) : IAsyncLifetime
         var nuevo = await capture.HandleAsync(new CaptureChargeCommand(
             e.OrgId, e.AccountId, e.ItemId, ChargeSourceKind.Encounter, "enc-nuevo"));
         nuevo.Charge!.UnitPrice.Should().Be(1000m);
+    }
+
+    [Fact]
+    public async Task CadaSedeCobraConSuTarifario()
+    {
+        // La clínica con sedes en varias ciudades: misma consulta, precio distinto por sede. El
+        // cargo toma la lista de la sede donde se prestó el servicio y lo dice.
+        var e = await ArrangeAsync(precioBase: 500m);
+
+        using var scope = fixture.Factory.Services.CreateScope();
+        var sp = scope.ServiceProvider;
+        var db = sp.GetRequiredService<AppDbContext>();
+        var tgu = TestSedes.Create(db, e.OrgId, "TGU", "Tegucigalpa", isDefault: true);
+        var sps = TestSedes.Create(db, e.OrgId, "SPS", "San Pedro Sula");
+        db.OrganizationLocations.AddRange(tgu, sps);
+        await db.SaveChangesAsync();
+
+        var crear = sp.GetRequiredService<CreatePriceListHandler>();
+        var fijar = sp.GetRequiredService<SetPriceHandler>();
+        var general = await crear.HandleAsync(new CreatePriceListCommand(
+            e.OrgId, "PUB", "Lista pública", "Public", new DateOnly(2026, 1, 1), null, 0, "HNL"));
+        var deSps = await crear.HandleAsync(new CreatePriceListCommand(
+            e.OrgId, "PUB-SPS", "Lista pública SPS", "Public", new DateOnly(2026, 1, 1), null, 0, "HNL",
+            LocationId: sps.Id));
+        await fijar.HandleAsync(new SetPriceCommand(e.OrgId, general.Id, e.ItemId, 600m, new DateOnly(2026, 1, 1), null, null, null));
+        await fijar.HandleAsync(new SetPriceCommand(e.OrgId, deSps.Id, e.ItemId, 550m, new DateOnly(2026, 1, 1), null, null, null));
+
+        deSps.LocationId.Should().Be(sps.Id);
+        deSps.LocationName.Should().Be("San Pedro Sula");
+
+        var capture = sp.GetRequiredService<CaptureChargeHandler>();
+        var enSps = await capture.HandleAsync(new CaptureChargeCommand(
+            e.OrgId, e.AccountId, e.ItemId, ChargeSourceKind.Encounter, "enc-sps", LocationId: sps.Id));
+        var enTgu = await capture.HandleAsync(new CaptureChargeCommand(
+            e.OrgId, e.AccountId, e.ItemId, ChargeSourceKind.Encounter, "enc-tgu", LocationId: tgu.Id));
+
+        enSps.Charge!.UnitPrice.Should().Be(550m);
+        enTgu.Charge!.UnitPrice.Should().Be(600m, "Tegucigalpa no tiene lista propia: rige la general");
+
+        var listas = await sp.GetRequiredService<ListPriceListsHandler>().HandleAsync(e.OrgId);
+        listas.Single(l => l.Code == "PUB").LocationId.Should().BeNull();
+        listas.Single(l => l.Code == "PUB-SPS").LocationName.Should().Be("San Pedro Sula");
+    }
+
+    [Fact]
+    public async Task UnTarifarioDeUnaSedeQueNoEsDeLaOrganizacion_seRechaza()
+    {
+        var e = await ArrangeAsync();
+        using var scope = fixture.Factory.Services.CreateScope();
+
+        var crear = () => scope.ServiceProvider.GetRequiredService<CreatePriceListHandler>().HandleAsync(
+            new CreatePriceListCommand(
+                e.OrgId, "PUB-X", "Lista X", "Public", new DateOnly(2026, 1, 1), null, 0, "HNL",
+                LocationId: Guid.NewGuid()));
+
+        await crear.Should().ThrowAsync<ArgumentException>().WithMessage("*sede*");
     }
 
     [Fact]

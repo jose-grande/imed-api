@@ -44,6 +44,11 @@ public sealed record PriceCandidate(PriceList List, PriceListItem Item);
 /// vigente → tarifa de personal → lista pública → precio base del ítem. La primera que resuelve
 /// gana, y la decisión se registra.</para>
 ///
+/// <para><b>Sede.</b> Solo cuentan las listas de toda la organización y las de la sede donde se
+/// presta el servicio. Dentro del mismo tipo, la de la sede gana sobre la general: la lista
+/// pública de San Pedro Sula manda sobre la pública de la organización, pero un convenio general
+/// sigue mandando sobre la lista pública de la sede, porque el tipo pesa más que el alcance.</para>
+///
 /// <para><b>Es una función pura sobre datos ya cargados</b> y no una consulta con <c>ORDER BY</c>.
 /// Dos razones: la regla de precedencia es política del negocio y tiene que poder leerse sin
 /// abrir un SQL, y probar cada escalón contra una base exige sembrar cinco tablas por caso — lo
@@ -82,11 +87,15 @@ public static class PriceResolver
     /// Convenio del pagador de esta cuenta, si lo hay. Sin él, las listas de convenio no aplican:
     /// aplicar el precio de un convenio a quien no lo tiene es regalar el descuento negociado.
     /// </param>
+    /// <param name="locationId">
+    /// Sede donde se presta el servicio. Sin ella solo aplican las listas de toda la organización.
+    /// </param>
     public static ResolvedPrice Resolve(
         BillableItem item,
         IEnumerable<PriceCandidate> candidates,
         DateOnly day,
-        Guid? payerContractId = null)
+        Guid? payerContractId = null,
+        Guid? locationId = null)
     {
         ArgumentNullException.ThrowIfNull(item);
         ArgumentNullException.ThrowIfNull(candidates);
@@ -94,13 +103,20 @@ public static class PriceResolver
         var elegible = candidates
             .Where(c => c.Item.BillableItemId == item.Id)
             .Where(c => c.List.IsInEffectOn(day) && c.Item.IsInEffectOn(day))
+            .Where(c => c.List.AppliesAt(locationId))
             .Where(c => c.List.Kind != PriceListKind.Agreement
                         || (payerContractId is not null && c.List.PayerContractId == payerContractId))
             .OrderBy(c => Rank(c.List.Kind))
+            // Mismo tipo: la de la sede antes que la de toda la organización.
+            .ThenByDescending(c => c.List.LocationId is not null)
             // Dentro del mismo tipo manda la prioridad declarada, y si empatan, la que arrancó
             // después: es la más reciente y la que alguien configuró último.
             .ThenByDescending(c => c.List.Priority)
             .ThenByDescending(c => c.List.ValidFrom)
+            // Dos precios del mismo ítem en la misma lista (datos anteriores al reemplazo
+            // automático): el más reciente. Sin esto decidía el orden en que la base devuelve filas.
+            .ThenByDescending(c => c.Item.ValidFrom)
+            .ThenByDescending(c => c.Item.CreatedAt)
             .FirstOrDefault();
 
         if (elegible is null)

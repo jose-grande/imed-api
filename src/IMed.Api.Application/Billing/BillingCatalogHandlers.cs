@@ -1,4 +1,5 @@
 using IMed.Api.Application.Abstractions;
+using IMed.Api.Application.Locations;
 using IMed.Api.Domain.Billing.Catalog;
 
 namespace IMed.Api.Application.Billing;
@@ -115,10 +116,19 @@ public sealed class CreateBillableItemHandler(
 /// a administración.</para>
 /// </summary>
 public sealed class ResolvePriceHandler(
-    IBillingCatalogRepository repo, IClinicClock clock)
+    IBillingCatalogRepository repo, IClinicClock clock, ResolveActiveLocationHandler activeLocation)
 {
+    /// <param name="locationId">
+    /// Sede del servicio cuando el origen la sabe (la cita). Si no, la sede activa de quien
+    /// pregunta: es la misma que va a usar el cargo, así que lo cotizado es lo que se cobra.
+    /// </param>
     public async Task<PricedItemDto?> HandleAsync(
-        Guid orgId, Guid itemId, Guid? payerContractId = null, CancellationToken ct = default)
+        Guid orgId,
+        Guid itemId,
+        Guid? payerContractId = null,
+        Guid? locationId = null,
+        Guid? userId = null,
+        CancellationToken ct = default)
     {
         var item = await repo.GetItemAsync(orgId, itemId, ct);
         if (item is null)
@@ -126,8 +136,8 @@ public sealed class ResolvePriceHandler(
             return null;
         }
 
-        var candidatos = await repo.GetPriceCandidatesAsync(orgId, itemId, ct);
-        var resuelto = PriceResolver.Resolve(item, candidatos, clock.Today(), payerContractId);
+        var sede = locationId ?? await activeLocation.HandleAsync(orgId, userId, null, ct);
+        var resuelto = await repo.ResolvePriceAsync(item, clock.Today(), sede, payerContractId, ct);
 
         return new PricedItemDto(
             BillableItemMapper.ToDto(item),
@@ -209,10 +219,11 @@ public sealed class UpdateBillableItemHandler(
         if (estabaPendiente)
         {
             var candidatos = await repo.GetPriceCandidatesAsync(cmd.OrganizationId, item.Id, ct);
-            var precio = PriceResolver.Resolve(item, candidatos, clock.Today(), payerContractId: null);
             var pendientes = await accounts.ListPricePendingChargesForUpdateAsync(cmd.OrganizationId, item.Id, ct);
+            // Cada cargo con el tarifario de la sede donde se prestó el servicio.
             foreach (var cargo in pendientes)
             {
+                var precio = PriceResolver.Resolve(item, candidatos, clock.Today(), payerContractId: null, cargo.LocationId);
                 cargo.ApplyPrice(precio.Price, precio.Source, precio.PriceListId);
             }
             repreciados = pendientes.Count;
@@ -235,7 +246,9 @@ public sealed record PriceListDto(
     DateOnly ValidFrom,
     DateOnly? ValidTo,
     bool Active,
-    bool InEffect);
+    bool InEffect,
+    Guid? LocationId = null,
+    string? LocationName = null);
 
 public sealed record PriceListItemDto(
     Guid Id,
@@ -249,16 +262,26 @@ public sealed record PriceListItemDto(
     DateOnly? ValidTo,
     bool InEffect);
 
-public sealed class ListPriceListsHandler(IBillingCatalogRepository repo, IClinicClock clock)
+public sealed class ListPriceListsHandler(
+    IBillingCatalogRepository repo, ILocationRepository locations, IClinicClock clock)
 {
     public async Task<IReadOnlyList<PriceListDto>> HandleAsync(Guid orgId, CancellationToken ct = default)
     {
         var today = clock.Today();
         var rows = await repo.ListPriceListsAsync(orgId, ct);
-        return rows.Select(l => new PriceListDto(
-            l.Id, l.Code, l.Name, l.Kind.ToString(), l.Currency, l.Priority,
-            l.ValidFrom, l.ValidTo, l.Active, l.IsInEffectOn(today))).ToList();
+        // Incluye las sedes desactivadas: una lista vieja sigue diciendo de qué sede era.
+        var sedes = (await locations.ListAsync(orgId, activeOnly: false, ct)).ToDictionary(s => s.Id, s => s.Name);
+        return rows.Select(l => PriceListMapper.ToDto(l, today, sedes)).ToList();
     }
+}
+
+internal static class PriceListMapper
+{
+    public static PriceListDto ToDto(PriceList l, DateOnly today, IReadOnlyDictionary<Guid, string> sedes) => new(
+        l.Id, l.Code, l.Name, l.Kind.ToString(), l.Currency, l.Priority,
+        l.ValidFrom, l.ValidTo, l.Active, l.IsInEffectOn(today),
+        l.LocationId,
+        l.LocationId is { } sede ? sedes.GetValueOrDefault(sede) : null);
 }
 
 public sealed record CreatePriceListCommand(
@@ -269,9 +292,11 @@ public sealed record CreatePriceListCommand(
     DateOnly ValidFrom,
     DateOnly? ValidTo,
     int Priority,
-    string? Currency);
+    string? Currency,
+    Guid? LocationId = null);
 
-public sealed class CreatePriceListHandler(IBillingCatalogRepository repo, IClinicClock clock)
+public sealed class CreatePriceListHandler(
+    IBillingCatalogRepository repo, ILocationRepository locations, IClinicClock clock)
 {
     public async Task<PriceListDto> HandleAsync(CreatePriceListCommand cmd, CancellationToken ct = default)
     {
@@ -280,16 +305,26 @@ public sealed class CreatePriceListHandler(IBillingCatalogRepository repo, IClin
             throw new InvalidOperationException($"Ya existe un tarifario con el código '{cmd.Code}'.");
         }
 
+        var sedes = new Dictionary<Guid, string>();
+        if (cmd.LocationId is { } sedeId && sedeId != Guid.Empty)
+        {
+            var sede = await locations.GetAsync(cmd.OrganizationId, sedeId, ct)
+                ?? throw new ArgumentException("La sede indicada no existe en esta organización.", nameof(cmd));
+            if (!sede.Active)
+            {
+                throw new ArgumentException("La sede indicada está desactivada.", nameof(cmd));
+            }
+            sedes[sede.Id] = sede.Name;
+        }
+
         var lista = PriceList.Create(
             cmd.OrganizationId, cmd.Code, cmd.Name,
             Enum.TryParse<PriceListKind>(cmd.Kind, ignoreCase: true, out var k) ? k : PriceListKind.Public,
-            cmd.ValidFrom, cmd.ValidTo, cmd.Priority, cmd.Currency ?? "HNL");
+            cmd.ValidFrom, cmd.ValidTo, cmd.Priority, cmd.Currency ?? "HNL",
+            locationId: cmd.LocationId);
 
         await repo.AddPriceListAsync(lista, ct);
-        var today = clock.Today();
-        return new PriceListDto(
-            lista.Id, lista.Code, lista.Name, lista.Kind.ToString(), lista.Currency, lista.Priority,
-            lista.ValidFrom, lista.ValidTo, lista.Active, lista.IsInEffectOn(today));
+        return PriceListMapper.ToDto(lista, clock.Today(), sedes);
     }
 }
 
@@ -299,7 +334,8 @@ public sealed class ListPriceListItemsHandler(IBillingCatalogRepository repo, IC
         Guid orgId, Guid priceListId, CancellationToken ct = default)
     {
         var today = clock.Today();
-        var precios = await repo.ListPriceListItemsAsync(orgId, priceListId, ct);
+        // Los anulados (reemplazados o quitados antes de empezar) no rigieron nunca: no se muestran.
+        var precios = (await repo.ListPriceListItemsAsync(orgId, priceListId, ct)).Where(p => !p.IsVoided).ToList();
 
         // Los nombres se resuelven en un solo barrido: una consulta por línea convertiría abrir
         // un tarifario de 200 ítems en 200 viajes a la base.
@@ -323,12 +359,22 @@ public sealed record SetPriceCommand(
     Guid PriceListId,
     Guid BillableItemId,
     decimal Price,
-    DateOnly ValidFrom,
+    DateOnly? ValidFrom,
     DateOnly? ValidTo,
     decimal? MinPrice,
     decimal? DiscountPctMax);
 
-public sealed class SetPriceHandler(IBillingCatalogRepository repo)
+/// <summary>
+/// Fija el precio de un cobrable en un tarifario. <b>Reemplaza</b> al que hubiera.
+///
+/// <para>Antes agregaba siempre un precio más: fijar dos veces el mismo cobrable dejaba dos
+/// precios vigentes en la misma lista y se cobraba cualquiera de los dos. Ahora el anterior deja
+/// de regir el día antes de que empiece el nuevo (o se anula, si todavía no había empezado), en la
+/// misma operación. No se borra: explica los cargos que se cobraron con él.</para>
+///
+/// <para>Sin fecha, rige desde hoy: es lo que quiere quien corrige un precio en pantalla.</para>
+/// </summary>
+public sealed class SetPriceHandler(IBillingCatalogRepository repo, IClinicClock clock)
 {
     public async Task<PriceListItemDto> HandleAsync(SetPriceCommand cmd, CancellationToken ct = default)
     {
@@ -338,15 +384,144 @@ public sealed class SetPriceHandler(IBillingCatalogRepository repo)
         var item = await repo.GetItemAsync(cmd.OrganizationId, cmd.BillableItemId, ct)
             ?? throw new ArgumentException("El cobrable no existe.", nameof(cmd));
 
-        var precio = PriceListItem.Create(
-            cmd.OrganizationId, cmd.PriceListId, cmd.BillableItemId, cmd.Price,
-            cmd.ValidFrom, cmd.ValidTo, cmd.MinPrice, cmd.DiscountPctMax);
+        var today = clock.Today();
+        var desde = cmd.ValidFrom ?? today;
+        var existentes = await repo.ListPricesForItemForUpdateAsync(
+            cmd.OrganizationId, cmd.PriceListId, cmd.BillableItemId, ct);
 
-        await repo.AddPriceListItemAsync(precio, ct);
+        // Uno por cobrable y fecha de inicio (índice único): si ya hay uno que empieza ese día, se
+        // corrige ese. Si no, nace otro y los demás dejan de regir antes de que empiece.
+        var mismoDia = existentes.FirstOrDefault(p => p.ValidFrom == desde);
+        PriceListItem? nuevo = null;
+        PriceListItem precio;
+        if (mismoDia is not null)
+        {
+            mismoDia.Correct(cmd.Price, cmd.MinPrice, cmd.DiscountPctMax, cmd.ValidTo);
+            precio = mismoDia;
+        }
+        else
+        {
+            precio = nuevo = PriceListItem.Create(
+                cmd.OrganizationId, cmd.PriceListId, cmd.BillableItemId, cmd.Price,
+                desde, cmd.ValidTo, cmd.MinPrice, cmd.DiscountPctMax);
+        }
+        foreach (var anterior in existentes.Where(p => p != mismoDia))
+        {
+            anterior.EndBefore(desde);
+        }
+        await repo.SavePriceChangesAsync(nuevo, ct);
 
         return new PriceListItemDto(
             precio.Id, item.Id, item.Code, item.Name, precio.Price,
             precio.MinPrice, precio.DiscountPctMax, precio.ValidFrom, precio.ValidTo,
-            InEffect: precio.IsInEffectOn(cmd.ValidFrom));
+            InEffect: precio.IsInEffectOn(today));
+    }
+}
+
+/// <summary>
+/// Quita un cobrable de un tarifario desde hoy: deja de regir y vuelve a la regla general (otra
+/// lista o el precio base). Lo ya cobrado no cambia.
+/// </summary>
+public sealed class RemovePriceHandler(IBillingCatalogRepository repo, IClinicClock clock)
+{
+    /// <returns>False si la lista no existe o el cobrable no tenía precio vigente ni futuro en ella.</returns>
+    public async Task<bool> HandleAsync(
+        Guid orgId, Guid priceListId, Guid billableItemId, CancellationToken ct = default)
+    {
+        if (await repo.GetPriceListAsync(orgId, priceListId, ct) is null)
+        {
+            return false;
+        }
+        var today = clock.Today();
+        var cambio = false;
+        foreach (var precio in await repo.ListPricesForItemForUpdateAsync(orgId, priceListId, billableItemId, ct))
+        {
+            cambio |= precio.EndBefore(today);
+        }
+        if (cambio)
+        {
+            await repo.SavePriceChangesAsync(null, ct);
+        }
+        return cambio;
+    }
+}
+
+public sealed record UpdatePriceListCommand(
+    Guid OrganizationId,
+    Guid PriceListId,
+    string Name,
+    int Priority,
+    DateOnly? ValidTo);
+
+/// <summary>Corrige nombre, prioridad y fin de vigencia de un tarifario (ver <see cref="PriceList.Update"/>).</summary>
+public sealed class UpdatePriceListHandler(
+    IBillingCatalogRepository repo, ILocationRepository locations, IClinicClock clock)
+{
+    public async Task<PriceListDto?> HandleAsync(UpdatePriceListCommand cmd, CancellationToken ct = default)
+    {
+        var lista = await repo.GetPriceListForUpdateAsync(cmd.OrganizationId, cmd.PriceListId, ct);
+        if (lista is null)
+        {
+            return null;
+        }
+        lista.Update(cmd.Name, cmd.Priority, cmd.ValidTo);
+        await repo.SavePriceChangesAsync(null, ct);
+
+        var sedes = (await locations.ListAsync(cmd.OrganizationId, activeOnly: false, ct)).ToDictionary(s => s.Id, s => s.Name);
+        return PriceListMapper.ToDto(lista, clock.Today(), sedes);
+    }
+}
+
+/// <summary>Una fila del editor: el cobrable, su precio base y su precio en la lista.</summary>
+/// <param name="Price">Precio que rige hoy en la lista; null = el cobrable no está en la lista.</param>
+/// <param name="NextPrice">Precio programado que todavía no empieza, si lo hay.</param>
+public sealed record PriceListEditorRowDto(
+    BillableItemDto Item,
+    decimal? Price,
+    decimal? MinPrice,
+    DateOnly? PriceFrom,
+    DateOnly? PriceTo,
+    decimal? NextPrice,
+    DateOnly? NextFrom);
+
+public sealed record PriceListEditorDto(PriceListDto List, IReadOnlyList<PriceListEditorRowDto> Rows);
+
+/// <summary>
+/// El tarifario como planilla: <b>todos</b> los cobrables activos, con su precio base y el de la
+/// lista. Mostrar solo lo que ya tiene precio escondía justo lo que falta cargar.
+/// </summary>
+public sealed class GetPriceListEditorHandler(
+    IBillingCatalogRepository repo, ILocationRepository locations, IClinicClock clock)
+{
+    /// <summary>Tope de cobrables. Muy por encima de una clínica real; existe para no traer sin fin.</summary>
+    private const int MaxItems = 5000;
+
+    public async Task<PriceListEditorDto?> HandleAsync(Guid orgId, Guid priceListId, CancellationToken ct = default)
+    {
+        var lista = await repo.GetPriceListAsync(orgId, priceListId, ct);
+        if (lista is null)
+        {
+            return null;
+        }
+        var today = clock.Today();
+        var precios = (await repo.ListPriceListItemsAsync(orgId, priceListId, ct))
+            .Where(p => !p.IsVoided)
+            .ToLookup(p => p.BillableItemId);
+        var items = await repo.SearchItemsAsync(orgId, null, activeOnly: true, limit: MaxItems, ct);
+
+        var filas = items.Select(i =>
+        {
+            var suyos = precios[i.Id];
+            var vigente = suyos.Where(p => p.IsInEffectOn(today))
+                .OrderByDescending(p => p.ValidFrom).ThenByDescending(p => p.CreatedAt).FirstOrDefault();
+            var proximo = suyos.Where(p => p.ValidFrom > today).OrderBy(p => p.ValidFrom).FirstOrDefault();
+            return new PriceListEditorRowDto(
+                BillableItemMapper.ToDto(i),
+                vigente?.Price, vigente?.MinPrice, vigente?.ValidFrom, vigente?.ValidTo,
+                proximo?.Price, proximo?.ValidFrom);
+        }).ToList();
+
+        var sedes = (await locations.ListAsync(orgId, activeOnly: false, ct)).ToDictionary(s => s.Id, s => s.Name);
+        return new PriceListEditorDto(PriceListMapper.ToDto(lista, today, sedes), filas);
     }
 }
