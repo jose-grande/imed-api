@@ -26,11 +26,15 @@ public enum GrantOrigin
     Denied = 3,
 }
 
+/// <param name="LocationScopable">El permiso admite limitarse a las sedes del usuario.</param>
+/// <param name="LocationScopedRoles">Roles que lo tienen limitado a sus sedes en esta organización.</param>
 public sealed record PermissionRowDto(
     string Code,
     string Module,
     string Description,
-    IReadOnlyDictionary<string, GrantOrigin> ByRole);
+    IReadOnlyDictionary<string, GrantOrigin> ByRole,
+    bool LocationScopable = false,
+    IReadOnlyList<string>? LocationScopedRoles = null);
 
 /// <param name="Roles">Roles que ve la clínica. Nunca incluye <c>imed_superadmin</c> (ADR-009 §1).</param>
 /// <param name="Permissions">Una fila por permiso del catálogo, con el origen de cada concesión.</param>
@@ -66,11 +70,19 @@ public sealed class GetPermissionMatrixHandler(IPermissionMatrixRepository repo)
             .Select(p =>
             {
                 var byRole = new Dictionary<string, GrantOrigin>(StringComparer.Ordinal);
+                var scoped = new List<string>();
                 foreach (var role in roles)
                 {
                     byRole[role] = PermissionGrantRules.OriginOf(byKey[p.Code], role, organizationId);
+                    if (PermissionGrantRules.EffectiveOf(byKey[p.Code], role, organizationId) is
+                        { Denied: false, Scope: < PermissionScope.Organization })
+                    {
+                        scoped.Add(role);
+                    }
                 }
-                return new PermissionRowDto(p.Code, p.Module, p.Description, byRole);
+                return new PermissionRowDto(
+                    p.Code, p.Module, p.Description, byRole,
+                    PermissionCatalog.SupportsLocationScope(p.Code), scoped);
             })
             .ToList();
 
@@ -84,8 +96,18 @@ public sealed class GetPermissionMatrixHandler(IPermissionMatrixRepository repo)
 /// <summary>Reglas compartidas por la lectura y la escritura de la matriz.</summary>
 internal static class PermissionGrantRules
 {
+    /// <summary>La fila que aplica al rol: la de la organización si existe (y el rol no está bloqueado), si no la plantilla.</summary>
+    public static GrantRow? EffectiveOf(IEnumerable<GrantRow> grantsForPermission, string role, Guid organizationId)
+    {
+        var forRole = grantsForPermission.Where(g => g.RoleCode == role).ToList();
+        var own = PermissionCatalog.IsLocked(role)
+            ? null
+            : forRole.Find(g => g.OrganizationId == organizationId);
+        return own ?? forRole.Find(g => g.OrganizationId is null);
+    }
+
     public static GrantOrigin OriginOf(
-        IEnumerable<(Guid? OrganizationId, string RoleCode, string PermissionCode, bool Denied)> grantsForPermission,
+        IEnumerable<GrantRow> grantsForPermission,
         string role,
         Guid organizationId)
     {
@@ -162,13 +184,21 @@ public sealed class SetPermissionGrantHandler(
         PermissionGrantRules.EnsureKnownPermission(cmd.PermissionCode);
 
         await repo.ApplyGrantsAsync(
-            cmd.OrganizationId, cmd.RoleCode, [(cmd.PermissionCode, cmd.Action)], timeProvider, ct);
+            cmd.OrganizationId, cmd.RoleCode,
+            [(cmd.PermissionCode, cmd.Action, PermissionScope.Organization)], timeProvider, ct);
         await resolver.InvalidateAsync(cmd.OrganizationId, cmd.ChangedBy, ct);
     }
 }
 
 /// <summary>Un permiso y el estado que el administrador quiere para él.</summary>
-public sealed record RolePermissionChange(string PermissionCode, bool Enabled);
+/// <param name="Scope">
+/// Hasta dónde llega: <c>Organization</c> (por defecto) o <c>Location</c>, solo para los permisos
+/// que lo admiten (<see cref="PermissionCatalog.LocationScopable"/>).
+/// </param>
+public sealed record RolePermissionChange(
+    string PermissionCode,
+    bool Enabled,
+    [property: JsonConverter(typeof(JsonStringEnumConverter<PermissionScope>))] PermissionScope? Scope = null);
 
 public sealed record SetRolePermissionsCommand(
     Guid OrganizationId, string RoleCode, IReadOnlyList<RolePermissionChange> Changes, Guid? ChangedBy);
@@ -198,6 +228,12 @@ public sealed class SetRolePermissionsHandler(
         foreach (var change in cmd.Changes)
         {
             PermissionGrantRules.EnsureKnownPermission(change.PermissionCode);
+            if (change.Scope is { } alcance && alcance != PermissionScope.Organization
+                && !(alcance == PermissionScope.Location && PermissionCatalog.SupportsLocationScope(change.PermissionCode)))
+            {
+                throw new ArgumentException(
+                    $"El permiso '{change.PermissionCode}' no se puede limitar a las sedes del usuario.", nameof(cmd));
+            }
         }
         if (cmd.Changes.Select(c => c.PermissionCode).Distinct(StringComparer.Ordinal).Count() != cmd.Changes.Count)
         {
@@ -208,13 +244,20 @@ public sealed class SetRolePermissionsHandler(
         // alguna vez divergieran, lo que decide es lo sembrado.
         var template = (await repo.ListGrantsAsync(cmd.OrganizationId, ct))
             .Where(g => g.OrganizationId is null && g.RoleCode == cmd.RoleCode && !g.Denied)
-            .Select(g => g.PermissionCode)
-            .ToHashSet(StringComparer.Ordinal);
+            .ToDictionary(g => g.PermissionCode, g => g.Scope, StringComparer.Ordinal);
 
+        // Igual a la plantilla —concedido con el mismo alcance, o no concedido en ninguno de los
+        // dos— se hereda. Limitar a sus sedes algo que la plantilla da para toda la organización
+        // es una personalización: se guarda como concesión con ese alcance.
         var actions = cmd.Changes
-            .Select(c => (c.PermissionCode, template.Contains(c.PermissionCode) == c.Enabled
-                ? GrantAction.Inherit
-                : c.Enabled ? GrantAction.Grant : GrantAction.Deny))
+            .Select(c =>
+            {
+                var scope = c.Scope ?? PermissionScope.Organization;
+                var inTemplate = template.TryGetValue(c.PermissionCode, out var templateScope);
+                var same = c.Enabled ? inTemplate && templateScope == scope : !inTemplate;
+                var action = same ? GrantAction.Inherit : c.Enabled ? GrantAction.Grant : GrantAction.Deny;
+                return (c.PermissionCode, action, scope);
+            })
             .ToList();
 
         await repo.ApplyGrantsAsync(cmd.OrganizationId, cmd.RoleCode, actions, timeProvider, ct);

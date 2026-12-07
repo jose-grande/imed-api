@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Billing;
 using IMed.Api.Domain.Authorization;
 using IMed.Api.WebApi.Http;
@@ -10,6 +11,10 @@ namespace IMed.Api.WebApi.Endpoints;
 ///
 /// <para>Buscar y ver precios lo hace cualquiera del módulo —de ahí come la caja—, pero definir
 /// qué se cobra y a cuánto es del jefe administrativo: es la decisión de márgenes de la clínica.</para>
+///
+/// <para>Los tarifarios piden <c>billing.pricing</c>, que la organización puede limitar a las sedes
+/// del usuario: con ese alcance solo crea y modifica las listas de sus sedes. El catálogo (precio
+/// base) sigue pidiendo <c>billing.supervise</c>, porque vale para todas las sedes.</para>
 /// </summary>
 public static class BillingCatalogEndpoints
 {
@@ -26,7 +31,8 @@ public static class BillingCatalogEndpoints
         group.MapPost("/items", CreateItemAsync)
             .WithName("CreateBillableItem")
             .WithSummary("Da de alta un cobrable.")
-            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise))
+            .RequireOrganizationScope(PermissionCatalog.BillingSupervise, "dar de alta un cobrable");
 
         group.MapGet("/items/price-pending", ListPricePendingAsync)
             .WithName("ListPricePendingBillableItems")
@@ -35,7 +41,8 @@ public static class BillingCatalogEndpoints
         group.MapPatch("/items/{itemId:guid}", UpdateItemAsync)
             .WithName("UpdateBillableItem")
             .WithSummary("Edita un cobrable. Fijar el precio resuelve el 'sin precio' y lo aplica a los cargos que esperaban.")
-            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise))
+            .RequireOrganizationScope(PermissionCatalog.BillingSupervise, "cambiar el catálogo de cobrables");
 
         group.MapGet("/items/{itemId:guid}/price", ResolvePriceAsync)
             .WithName("ResolveBillablePrice")
@@ -48,7 +55,7 @@ public static class BillingCatalogEndpoints
         group.MapPost("/price-lists", CreatePriceListAsync)
             .WithName("CreatePriceList")
             .WithSummary("Crea un tarifario.")
-            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingPricing));
 
         group.MapGet("/price-lists/{priceListId:guid}/items", ListPriceListItemsAsync)
             .WithName("ListPriceListItems")
@@ -57,12 +64,12 @@ public static class BillingCatalogEndpoints
         group.MapPost("/price-lists/{priceListId:guid}/items", SetPriceAsync)
             .WithName("SetPrice")
             .WithSummary("Fija el precio de un cobrable en un tarifario, con su vigencia. Reemplaza al anterior.")
-            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingPricing));
 
         group.MapPatch("/price-lists/{priceListId:guid}", UpdatePriceListAsync)
             .WithName("UpdatePriceList")
             .WithSummary("Corrige nombre, prioridad y fin de vigencia de un tarifario.")
-            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingPricing));
 
         group.MapGet("/price-lists/{priceListId:guid}/editor", GetPriceListEditorAsync)
             .WithName("GetPriceListEditor")
@@ -71,12 +78,12 @@ public static class BillingCatalogEndpoints
         group.MapPut("/price-lists/{priceListId:guid}/items/{billableItemId:guid}", PutPriceAsync)
             .WithName("PutPrice")
             .WithSummary("Fija o cambia el precio de un cobrable en el tarifario; rige desde hoy salvo otra fecha.")
-            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingPricing));
 
         group.MapDelete("/price-lists/{priceListId:guid}/items/{billableItemId:guid}", RemovePriceAsync)
             .WithName("RemovePrice")
             .WithSummary("Quita un cobrable del tarifario desde hoy. Lo ya cobrado no cambia.")
-            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingPricing));
 
         return app;
     }
@@ -172,39 +179,25 @@ public static class BillingCatalogEndpoints
     }
 
     private static async Task<IResult> ListPriceListsAsync(
-        ClaimsPrincipal principal, ListPriceListsHandler handler, CancellationToken ct)
-    {
-        var orgId = ParseOrganizationId(principal);
-        return orgId is null ? Forbidden() : Results.Ok(await handler.HandleAsync(orgId.Value, ct));
-    }
-
-    private static async Task<IResult> CreatePriceListAsync(
-        CreatePriceListRequest request, ClaimsPrincipal principal,
-        CreatePriceListHandler handler, CancellationToken ct)
+        ClaimsPrincipal principal, ListPriceListsHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
         {
             return Forbidden();
         }
-        try
-        {
-            return Results.Ok(await handler.HandleAsync(new CreatePriceListCommand(
-                orgId.Value, request.Code, request.Name, request.Kind,
-                request.ValidFrom, request.ValidTo, request.Priority ?? 0, request.Currency,
-                request.LocationId), ct));
-        }
-        catch (ArgumentException ex)
-        {
-            return Results.Problem(
-                title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
-        }
-        catch (InvalidOperationException ex)
-        {
-            return Results.Problem(
-                title: "Estado inválido", detail: ex.Message, statusCode: StatusCodes.Status409Conflict);
-        }
+        var alcance = await PricingScopeAsync(principal, orgId.Value, scopes, ct);
+        return Results.Ok(await handler.HandleAsync(orgId.Value, alcance, ct));
     }
+
+    private static Task<IResult> CreatePriceListAsync(
+        CreatePriceListRequest request, ClaimsPrincipal principal,
+        CreatePriceListHandler handler, LocationScopeResolver scopes, CancellationToken ct) =>
+        PricingRun(principal, scopes, ct: ct, action: async (orgId, alcance) => Results.Ok(await handler.HandleAsync(
+            new CreatePriceListCommand(
+                orgId, request.Code, request.Name, request.Kind,
+                request.ValidFrom, request.ValidTo, request.Priority ?? 0, request.Currency,
+                request.LocationId, alcance), ct)));
 
     private static async Task<IResult> ListPriceListItemsAsync(
         Guid priceListId, ClaimsPrincipal principal,
@@ -216,65 +209,68 @@ public static class BillingCatalogEndpoints
             : Results.Ok(await handler.HandleAsync(orgId.Value, priceListId, ct));
     }
 
-    private static async Task<IResult> SetPriceAsync(
+    private static Task<IResult> SetPriceAsync(
         Guid priceListId, SetPriceRequest request, ClaimsPrincipal principal,
-        SetPriceHandler handler, CancellationToken ct)
-    {
-        var orgId = ParseOrganizationId(principal);
-        if (orgId is null)
-        {
-            return Forbidden();
-        }
-        try
-        {
-            return Results.Ok(await handler.HandleAsync(new SetPriceCommand(
-                orgId.Value, priceListId, request.BillableItemId, request.Price,
-                request.ValidFrom, request.ValidTo, request.MinPrice, request.DiscountPctMax), ct));
-        }
-        catch (ArgumentException ex)
-        {
-            return Results.Problem(
-                title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
-        }
-    }
+        SetPriceHandler handler, LocationScopeResolver scopes, CancellationToken ct) =>
+        PricingRun(principal, scopes, ct: ct, action: async (orgId, alcance) => Results.Ok(await handler.HandleAsync(
+            new SetPriceCommand(
+                orgId, priceListId, request.BillableItemId, request.Price,
+                request.ValidFrom, request.ValidTo, request.MinPrice, request.DiscountPctMax, alcance), ct)));
 
-    private static async Task<IResult> UpdatePriceListAsync(
+    private static Task<IResult> UpdatePriceListAsync(
         Guid priceListId, UpdatePriceListRequest request, ClaimsPrincipal principal,
-        UpdatePriceListHandler handler, CancellationToken ct)
-    {
-        var orgId = ParseOrganizationId(principal);
-        if (orgId is null)
-        {
-            return Forbidden();
-        }
-        try
+        UpdatePriceListHandler handler, LocationScopeResolver scopes, CancellationToken ct) =>
+        PricingRun(principal, scopes, ct: ct, action: async (orgId, alcance) =>
         {
             var lista = await handler.HandleAsync(new UpdatePriceListCommand(
-                orgId.Value, priceListId, request.Name, request.Priority, request.ValidTo), ct);
+                orgId, priceListId, request.Name, request.Priority, request.ValidTo, alcance), ct);
             return lista is null ? Results.NotFound() : Results.Ok(lista);
-        }
-        catch (ArgumentException ex)
-        {
-            return Results.Problem(
-                title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
-        }
-    }
+        });
 
     private static async Task<IResult> GetPriceListEditorAsync(
-        Guid priceListId, ClaimsPrincipal principal, GetPriceListEditorHandler handler, CancellationToken ct)
+        Guid priceListId, ClaimsPrincipal principal, GetPriceListEditorHandler handler,
+        LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
         {
             return Forbidden();
         }
-        var editor = await handler.HandleAsync(orgId.Value, priceListId, ct);
+        var alcance = await PricingScopeAsync(principal, orgId.Value, scopes, ct);
+        var editor = await handler.HandleAsync(orgId.Value, priceListId, alcance, ct);
         return editor is null ? Results.NotFound() : Results.Ok(editor);
     }
 
-    private static async Task<IResult> PutPriceAsync(
+    private static Task<IResult> PutPriceAsync(
         Guid priceListId, Guid billableItemId, PutPriceRequest request, ClaimsPrincipal principal,
-        SetPriceHandler handler, CancellationToken ct)
+        SetPriceHandler handler, LocationScopeResolver scopes, CancellationToken ct) =>
+        PricingRun(principal, scopes, ct: ct, action: async (orgId, alcance) => Results.Ok(await handler.HandleAsync(
+            new SetPriceCommand(
+                orgId, priceListId, billableItemId, request.Price,
+                request.ValidFrom, null, request.MinPrice, null, alcance), ct)));
+
+    private static Task<IResult> RemovePriceAsync(
+        Guid priceListId, Guid billableItemId, ClaimsPrincipal principal,
+        RemovePriceHandler handler, LocationScopeResolver scopes, CancellationToken ct) =>
+        PricingRun(principal, scopes, ct: ct, action: async (orgId, alcance) =>
+            await handler.HandleAsync(orgId, priceListId, billableItemId, alcance, ct)
+                ? Results.NoContent()
+                : Results.NotFound());
+
+    /// <summary>Dónde puede tocar tarifarios quien llama (<c>billing.pricing</c> y su alcance).</summary>
+    private static Task<LocationScope> PricingScopeAsync(
+        ClaimsPrincipal principal, Guid orgId, LocationScopeResolver scopes, CancellationToken ct) =>
+        scopes.ResolveAsync(
+            orgId, principal.FindAll("roles").Select(c => c.Value), ParseSub(principal),
+            PermissionCatalog.BillingPricing, ct);
+
+    /// <summary>
+    /// Plomería de las escrituras de tarifarios: organización, alcance de <c>billing.pricing</c> y
+    /// la traducción de errores (400 datos, 409 estado, 403 fuera de sus sedes).
+    /// </summary>
+    private static async Task<IResult> PricingRun(
+        ClaimsPrincipal principal, LocationScopeResolver scopes,
+        Func<Guid, LocationScope, Task<IResult>> action, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
@@ -283,29 +279,23 @@ public static class BillingCatalogEndpoints
         }
         try
         {
-            return Results.Ok(await handler.HandleAsync(new SetPriceCommand(
-                orgId.Value, priceListId, billableItemId, request.Price,
-                request.ValidFrom, null, request.MinPrice, null), ct));
+            var alcance = await PricingScopeAsync(principal, orgId.Value, scopes, ct);
+            return await action(orgId.Value, alcance);
+        }
+        catch (OutOfLocationScopeException ex)
+        {
+            return Results.Problem(title: "Fuera de sus sedes", detail: ex.Message, statusCode: StatusCodes.Status403Forbidden);
         }
         catch (ArgumentException ex)
         {
             return Results.Problem(
                 title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
         }
-    }
-
-    private static async Task<IResult> RemovePriceAsync(
-        Guid priceListId, Guid billableItemId, ClaimsPrincipal principal,
-        RemovePriceHandler handler, CancellationToken ct)
-    {
-        var orgId = ParseOrganizationId(principal);
-        if (orgId is null)
+        catch (InvalidOperationException ex)
         {
-            return Forbidden();
+            return Results.Problem(
+                title: "Estado inválido", detail: ex.Message, statusCode: StatusCodes.Status409Conflict);
         }
-        return await handler.HandleAsync(orgId.Value, priceListId, billableItemId, ct)
-            ? Results.NoContent()
-            : Results.NotFound();
     }
 
     private static IResult Forbidden() =>

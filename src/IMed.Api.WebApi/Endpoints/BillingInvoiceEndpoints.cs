@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using System.Security.Claims;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Application.Billing;
@@ -68,16 +69,26 @@ public static class BillingInvoiceEndpoints
 
     private static async Task<IResult> IssueCreditNoteAsync(
         Guid invoiceId, IssueCreditNoteRequest request, ClaimsPrincipal principal,
-        IssueCreditNoteHandler handler, CancellationToken ct)
+        IssueCreditNoteHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         if (OrgAndUser(principal) is not { } ids)
         {
             return Results.Forbid();
         }
         var (org, user) = ids;
-        var r = await handler.HandleAsync(new IssueCreditNoteCommand(
-            org, invoiceId, request.Reason ?? string.Empty, user,
-            request.Lines?.Select(l => new CreditNoteLineRequest(l.InvoiceLineId, l.Quantity)).ToList()), ct);
+        var alcance = await ScopeRun.ForAsync(principal, scopes, org, PermissionCatalog.BillingSupervise, ct);
+        IssueCreditNoteResult r;
+        try
+        {
+            r = await handler.HandleAsync(new IssueCreditNoteCommand(
+                org, invoiceId, request.Reason ?? string.Empty, user,
+                request.Lines?.Select(l => new CreditNoteLineRequest(l.InvoiceLineId, l.Quantity)).ToList(),
+                alcance), ct);
+        }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
+        }
         return r.Succeeded
             ? Results.Ok(r.CreditNote)
             : Results.Problem(
@@ -213,7 +224,7 @@ public static class BillingInvoiceEndpoints
 
     private static async Task<IResult> VoidAsync(
         Guid invoiceId, VoidInvoiceRequest request, ClaimsPrincipal principal,
-        VoidInvoiceHandler handler, CancellationToken ct)
+        VoidInvoiceHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
@@ -221,7 +232,16 @@ public static class BillingInvoiceEndpoints
             return Forbidden();
         }
 
-        var resultado = await handler.HandleAsync(orgId.Value, invoiceId, request.Reason, ct);
+        var alcance = await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct);
+        IssueInvoiceResult resultado;
+        try
+        {
+            resultado = await handler.HandleAsync(orgId.Value, invoiceId, request.Reason, alcance, ct);
+        }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
+        }
         if (resultado.Rejected is { } r)
         {
             return Results.Problem(

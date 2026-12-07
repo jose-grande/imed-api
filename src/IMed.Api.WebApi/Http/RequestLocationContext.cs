@@ -1,4 +1,6 @@
+using System.Security.Claims;
 using IMed.Api.Application.Abstractions;
+using IMed.Api.Domain.Invitations;
 using Microsoft.AspNetCore.Http;
 
 namespace IMed.Api.WebApi.Http;
@@ -22,4 +24,17 @@ public sealed class RequestLocationContext(IHttpContextAccessor accessor) : IReq
             return Guid.TryParse(raw, out var id) && id != Guid.Empty ? id : null;
         }
     }
+
+    public Guid? UserId
+    {
+        get
+        {
+            var user = accessor.HttpContext?.User;
+            var raw = user?.FindFirstValue(ClaimTypes.NameIdentifier) ?? user?.FindFirstValue("sub");
+            return Guid.TryParse(raw, out var id) ? id : null;
+        }
+    }
+
+    public bool IsOrganizationAdmin =>
+        accessor.HttpContext?.User.FindAll("roles").Any(c => c.Value == InvitationRoleNames.OrgAdmin) ?? false;
 }

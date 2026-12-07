@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Domain.Billing.Fiscal;
 
@@ -178,13 +179,14 @@ public sealed class SetCashPointActiveHandler(
 {
     /// <exception cref="InvalidOperationException">La caja tiene un turno abierto.</exception>
     public async Task<CashPointDto?> HandleAsync(
-        Guid orgId, Guid cashPointId, bool active, CancellationToken ct = default)
+        Guid orgId, Guid cashPointId, bool active, LocationScope? scope = null, CancellationToken ct = default)
     {
         var caja = await repo.GetCashPointAsync(orgId, cashPointId, ct);
         if (caja is null)
         {
             return null;
         }
+        scope?.EnsureAllows(caja.LocationId, $"modificar la caja '{caja.Name}'");
 
         if (!active && await cash.FindOpenSessionByPointAsync(orgId, cashPointId, ct) is not null)
         {

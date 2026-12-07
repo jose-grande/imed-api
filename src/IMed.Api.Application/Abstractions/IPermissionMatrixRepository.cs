@@ -1,4 +1,5 @@
 using IMed.Api.Application.Authorization;
+using IMed.Api.Domain.Authorization;
 
 namespace IMed.Api.Application.Abstractions;
 
@@ -9,7 +10,7 @@ public interface IPermissionMatrixRepository
         CancellationToken ct = default);
 
     /// <summary>Concesiones que aplican a la organización: las globales más las suyas.</summary>
-    Task<IReadOnlyList<(Guid? OrganizationId, string RoleCode, string PermissionCode, bool Denied)>> ListGrantsAsync(
+    Task<IReadOnlyList<GrantRow>> ListGrantsAsync(
         Guid organizationId, CancellationToken ct = default);
 
     /// <summary>
@@ -19,10 +20,15 @@ public interface IPermissionMatrixRepository
     Task ApplyGrantsAsync(
         Guid organizationId,
         string roleCode,
-        IReadOnlyList<(string PermissionCode, GrantAction Action)> changes,
+        IReadOnlyList<(string PermissionCode, GrantAction Action, PermissionScope Scope)> changes,
         TimeProvider timeProvider,
         CancellationToken ct = default);
 
     /// <summary>Borra todas las variantes de un rol en la organización.</summary>
     Task ResetRoleAsync(Guid organizationId, string roleCode, CancellationToken ct = default);
 }
+
+/// <summary>Una concesión de la matriz tal como está guardada.</summary>
+public sealed record GrantRow(
+    Guid? OrganizationId, string RoleCode, string PermissionCode, bool Denied,
+    PermissionScope Scope = PermissionScope.Organization);

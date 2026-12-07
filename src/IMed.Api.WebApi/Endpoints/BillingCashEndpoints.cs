@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using System.Security.Claims;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Application.Billing;
@@ -70,14 +71,17 @@ public static class BillingCashEndpoints
 
     private static async Task<IResult> OpenAsync(
         OpenSessionRequest request, ClaimsPrincipal principal,
-        OpenCashSessionHandler handler, IPermissionResolver permisos, CancellationToken ct)
+        OpenCashSessionHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var (orgId, userId) = Identity(principal);
         if (orgId is null || userId is null)
         {
             return Forbidden();
         }
-        var cualquierSede = await EndpointRun.HasAsync(principal, permisos, orgId.Value, PermissionCatalog.BillingSupervise, ct);
+        // Abre en cualquier caja quien supervisa en toda la organización; quien supervisa solo sus
+        // sedes, como cualquier cajero, en las cajas de sus sedes asignadas.
+        var cualquierSede = (await ScopeRun.ForAsync(
+            principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct)).IsOrganization;
         var r = await handler.HandleAsync(
             orgId.Value, request.CashPointId, userId.Value, request.OpeningAmount, cualquierSede, ct);
         return r.Succeeded ? Results.Ok(r.Session) : Conflict(r.Code, r.Message);
@@ -154,14 +158,14 @@ public static class BillingCashEndpoints
 
     private static async Task<IResult> PaymentsAsync(
         Guid sessionId, ClaimsPrincipal principal,
-        ListSessionPaymentsHandler handler, IPermissionResolver permisos, CancellationToken ct)
+        ListSessionPaymentsHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var (orgId, _) = Identity(principal);
         if (orgId is null)
         {
             return Forbidden();
         }
-        var supervisa = await EndpointRun.HasAsync(principal, permisos, orgId.Value, PermissionCatalog.BillingSupervise, ct);
+        var supervisa = await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct);
         var r = await handler.HandleAsync(orgId.Value, sessionId, supervisa, ct);
         if (r.NotFound)
         {

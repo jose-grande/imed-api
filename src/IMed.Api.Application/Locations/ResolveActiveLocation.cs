@@ -10,7 +10,7 @@ namespace IMed.Api.Application.Locations;
 /// inferencia, porque el que trabaja en dos sedes tiene que poder decir en cuál está parado.</para>
 ///
 /// <list type="number">
-///   <item>La sede pedida en el request, si el usuario tiene acceso a ella.</item>
+///   <item>La sede pedida en el request, si el usuario tiene acceso a ella (el administrador, a todas).</item>
 ///   <item>Su sede primaria.</item>
 ///   <item>Su única sede, si tiene una sola asignada.</item>
 ///   <item>La sede principal de la organización.</item>
@@ -55,8 +55,10 @@ public sealed class ResolveActiveLocationHandler(
             {
                 throw new ArgumentException("La sede indicada está desactivada.", nameof(requestedLocationId));
             }
-            // Solo en sus sedes. (Sin usuario —procesos internos— no hay a quién restringir.)
-            if (userId is not null && !assignments.Any(a => a.Location.Id == requested))
+            // Solo en sus sedes. (Sin usuario —procesos internos— no hay a quién restringir.) El
+            // administrador opera en cualquier sede: es quien configura y cubre todas.
+            var esAdministrador = requestContext.IsOrganizationAdmin && requestContext.UserId == userId;
+            if (userId is not null && !esAdministrador && !assignments.Any(a => a.Location.Id == requested))
             {
                 throw new ArgumentException("No tenés asignada esa sede.", nameof(requestedLocationId));
             }

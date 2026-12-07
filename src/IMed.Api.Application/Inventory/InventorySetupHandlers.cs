@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Application.Locations;
 using IMed.Api.Domain.Inventory;
@@ -141,8 +142,9 @@ public sealed class WarehouseHandlers(
         return ToDto(bodega, nombreSede);
     }
 
+    /// <param name="scope">Dónde administra el inventario quien la cambia (<c>inventory.manage</c>).</param>
     public async Task<WarehouseDto?> UpdateAsync(
-        Guid organizationId, Guid warehouseId, WarehouseInput input, CancellationToken ct = default)
+        Guid organizationId, Guid warehouseId, WarehouseInput input, LocationScope? scope = null, CancellationToken ct = default)
     {
         if (!Enum.TryParse<WarehouseKind>(input.Kind, ignoreCase: true, out var tipo))
         {
@@ -153,6 +155,7 @@ public sealed class WarehouseHandlers(
         {
             return null;
         }
+        scope?.EnsureAllows(bodega.LocationId, $"modificar la bodega '{bodega.Name}'");
         bodega.Update(input.Name, tipo, input.Active);
         await repo.UpdateWarehouseAsync(bodega, ct);
         await uow.SaveChangesAsync(ct);

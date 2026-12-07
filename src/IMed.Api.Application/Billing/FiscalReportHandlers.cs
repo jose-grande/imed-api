@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using System.Text.Json.Nodes;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Domain.Billing.Cash;
@@ -211,9 +212,16 @@ public sealed class GetCashReportHandler(
     public const int MaxDays = 93;
 
     /// <exception cref="ArgumentException">Rango invertido o de más de <see cref="MaxDays"/> días.</exception>
+    /// <param name="scope">
+    /// Dónde supervisa quien lo pide: con alcance de sede, el reporte trae solo esas sedes.
+    /// </param>
     public async Task<CashReportDto> HandleAsync(
-        Guid orgId, DateOnly? from, DateOnly? to, Guid? locationId, Guid? cashierUserId, CancellationToken ct = default)
+        Guid orgId, DateOnly? from, DateOnly? to, Guid? locationId, Guid? cashierUserId, LocationScope? scope = null, CancellationToken ct = default)
     {
+        if (locationId is { } pedida)
+        {
+            scope?.EnsureAllows(pedida, "ver el reporte de esa sede");
+        }
         var hasta = to ?? clock.Today();
         var desde = from ?? hasta;
         if (desde > hasta)
@@ -236,6 +244,7 @@ public sealed class GetCashReportHandler(
         var turnos = (await cash.ListSessionsActiveBetweenAsync(orgId, inicio, fin, ct))
             .Where(t => cajas.ContainsKey(t.CashPointId))
             .Where(t => locationId is not { } sede || cajas[t.CashPointId].LocationId == sede)
+            .Where(t => scope?.Allows(cajas[t.CashPointId].LocationId) ?? true)
             .Where(t => cashierUserId is not { } cajero || t.CashierUserId == cajero)
             .ToList();
         var ids = turnos.Select(t => t.Id).ToList();

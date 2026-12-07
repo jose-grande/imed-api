@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using System.Security.Claims;
 using IMed.Api.Application.Billing;
 using IMed.Api.Domain.Authorization;
@@ -54,7 +55,8 @@ public static class BillingPaymentTerminalEndpoints
     }
 
     private static async Task<IResult> CreateAsync(
-        CreatePaymentTerminalRequest request, ClaimsPrincipal principal, PaymentTerminalHandlers handler, CancellationToken ct)
+        CreatePaymentTerminalRequest request, ClaimsPrincipal principal, PaymentTerminalHandlers handler,
+        LocationScopeResolver scopes, CancellationToken ct)
     {
         if (Org(principal) is not { } org)
         {
@@ -62,6 +64,8 @@ public static class BillingPaymentTerminalEndpoints
         }
         try
         {
+            (await ScopeRun.ForAsync(principal, scopes, org, PermissionCatalog.BillingSupervise, ct))
+                .EnsureAllows(request.LocationId, "dar de alta un POS en esa sede");
             var t = await handler.CreateAsync(
                 new CreatePaymentTerminalCommand(org, request.LocationId, request.Name, request.Bank, request.Kind), ct);
             return Results.Created($"/api/billing/payment-terminals/{t.Id}", t);
@@ -70,18 +74,26 @@ public static class BillingPaymentTerminalEndpoints
         {
             return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
         }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
+        }
     }
 
     private static async Task<IResult> SetActiveAsync(
         Guid terminalId, SetPaymentTerminalActiveRequest request, ClaimsPrincipal principal,
-        PaymentTerminalHandlers handler, CancellationToken ct)
+        PaymentTerminalHandlers handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         if (Org(principal) is not { } org)
         {
             return Results.Forbid();
         }
-        var t = await handler.SetActiveAsync(org, terminalId, request.Active, ct);
-        return t is null ? Results.NotFound() : Results.Ok(t);
+        var alcance = await ScopeRun.ForAsync(principal, scopes, org, PermissionCatalog.BillingSupervise, ct);
+        return await ScopeRun.Guard(async () =>
+        {
+            var t = await handler.SetActiveAsync(org, terminalId, request.Active, alcance, ct);
+            return t is null ? Results.NotFound() : Results.Ok(t);
+        });
     }
 
     private static Guid? Org(ClaimsPrincipal p) =>

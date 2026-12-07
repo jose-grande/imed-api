@@ -1,4 +1,5 @@
 using FluentAssertions;
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Application.Billing;
 using IMed.Api.Domain.Billing;
@@ -145,17 +146,17 @@ public sealed class CashRegisterTests(ImedApiFixture fixture) : IAsyncLifetime
             e.OrgId, turnoId, e.PartyId, cajero, [f.Id], [new TenderLine("Cash", f.Total, null)]));
         var listar = sp.GetRequiredService<ListSessionPaymentsHandler>();
 
-        (await listar.HandleAsync(e.OrgId, turnoId, canSeeOpenSession: false)).Forbidden
+        (await listar.HandleAsync(e.OrgId, turnoId, LocationScope.None)).Forbidden
             .Should().BeTrue("el cajero no puede sumar su esperado antes de contar");
-        (await listar.HandleAsync(e.OrgId, turnoId, canSeeOpenSession: true)).Payments
+        (await listar.HandleAsync(e.OrgId, turnoId, LocationScope.Organization)).Payments
             .Should().ContainSingle("el jefe administrativo sí, para supervisar en vivo");
 
         await sp.GetRequiredService<CloseCashSessionHandler>().HandleAsync(
             new CloseCashSessionCommand(e.OrgId, turnoId, cajero, f.Total, null, null));
-        (await listar.HandleAsync(e.OrgId, turnoId, canSeeOpenSession: false)).Payments
+        (await listar.HandleAsync(e.OrgId, turnoId, LocationScope.None)).Payments
             .Should().ContainSingle("cerrado el turno ya no hay nada que proteger");
 
-        (await listar.HandleAsync(Guid.NewGuid(), turnoId, canSeeOpenSession: true)).NotFound
+        (await listar.HandleAsync(Guid.NewGuid(), turnoId, LocationScope.Organization)).NotFound
             .Should().BeTrue("otra organización no ve el turno");
     }
 

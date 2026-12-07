@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using System.Security.Claims;
 using IMed.Api.Application.Billing;
 using IMed.Api.Domain.Authorization;
@@ -69,7 +70,7 @@ public static class BillingReportEndpoints
 
     private static async Task<IResult> CashReportAsync(
         DateOnly? from, DateOnly? to, Guid? locationId, Guid? cashierId, ClaimsPrincipal principal,
-        GetCashReportHandler handler, CancellationToken ct)
+        GetCashReportHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
@@ -78,7 +79,13 @@ public static class BillingReportEndpoints
         }
         try
         {
-            return Results.Ok(await handler.HandleAsync(orgId.Value, from, to, locationId, cashierId, ct));
+            // Quien supervisa solo sus sedes ve solo esas sedes en el reporte.
+            var alcance = await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct);
+            return Results.Ok(await handler.HandleAsync(orgId.Value, from, to, locationId, cashierId, alcance, ct));
+        }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
         }
         catch (ArgumentException ex)
         {
@@ -121,12 +128,21 @@ public static class BillingReportEndpoints
 
     private static async Task<IResult> ExceptionsAsync(
         DateOnly? since, DateOnly? until, ClaimsPrincipal principal,
-        GetExceptionReportHandler handler, CancellationToken ct)
+        GetExceptionReportHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
-        return orgId is null
-            ? Forbidden()
-            : Results.Ok(await handler.HandleAsync(orgId.Value, since, until, ct));
+        if (orgId is null)
+        {
+            return Forbidden();
+        }
+        // Mezcla datos que no tienen sede (servicios liberados, citas pagadas y canceladas): por
+        // ahora es de quien supervisa toda la organización.
+        return await ScopeRun.Guard(async () =>
+        {
+            (await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct))
+                .EnsureOrganization("ver el reporte de excepciones");
+            return Results.Ok(await handler.HandleAsync(orgId.Value, since, until, ct));
+        });
     }
 
     private static IResult Forbidden() =>

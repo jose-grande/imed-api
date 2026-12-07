@@ -75,8 +75,12 @@ public sealed class ListLocationsHandler(
 /// </summary>
 public sealed class ListMyLocationsHandler(ILocationRepository locations, ILocationProvisioning provisioning)
 {
+    /// <param name="allLocations">
+    /// El administrador: además de sus sedes asignadas, todas las activas, para que pueda elegir
+    /// cualquiera como sede activa. Su sede principal sigue siendo la de Mi equipo.
+    /// </param>
     public async Task<IReadOnlyList<MyLocationDto>> HandleAsync(
-        Guid organizationId, Guid userId, CancellationToken ct = default)
+        Guid organizationId, Guid userId, bool allLocations = false, CancellationToken ct = default)
     {
         var assigned = await locations.ListForUserAsync(organizationId, userId, ct);
         if (assigned.Count == 0)
@@ -88,12 +92,23 @@ public sealed class ListMyLocationsHandler(ILocationRepository locations, ILocat
         // Si tiene asignaciones pero ninguna marcada como principal (dato viejo), la primera hace
         // de principal: el selector necesita una por dónde empezar.
         var hayPrincipal = assigned.Any(x => x.Assignment.IsPrimary);
-        return assigned
+        var mias = assigned
             .Select((x, i) => new MyLocationDto(
                 x.Location.Id, x.Location.Code, x.Location.Name, x.Location.IsDefault,
                 x.Assignment.IsPrimary || (!hayPrincipal && i == 0),
                 OrganizationLocation.FhirIdFor(x.Location.Id)))
             .ToList();
+        if (!allLocations)
+        {
+            return mias;
+        }
+        var ids = mias.Select(m => m.Id).ToHashSet();
+        var demas = (await locations.ListAsync(organizationId, activeOnly: true, ct))
+            .Where(l => !ids.Contains(l.Id))
+            .OrderBy(l => l.Name, StringComparer.CurrentCulture)
+            .Select(l => new MyLocationDto(
+                l.Id, l.Code, l.Name, l.IsDefault, false, OrganizationLocation.FhirIdFor(l.Id)));
+        return [.. mias, .. demas];
     }
 }
 

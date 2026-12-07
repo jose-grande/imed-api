@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using System.Security.Claims;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Application.Inventory;
@@ -25,28 +26,35 @@ public static class InventoryEndpoints
         var administrar = PermissionPolicy.For(PermissionCatalog.InventoryManage);
 
         g.MapGet("/settings", GetSettingsAsync).WithSummary("Umbral de aprobación de ajustes y días de alerta de vencimiento.");
-        g.MapPut("/settings", PutSettingsAsync).RequireAuthorization(administrar);
+        g.MapPut("/settings", PutSettingsAsync).RequireAuthorization(administrar)
+            .RequireOrganizationScope(PermissionCatalog.InventoryManage, "cambiar la configuración de inventario");
         g.MapGet("/tax-codes", TaxCodesAsync)
             .WithSummary("Tributos activos del régimen fiscal, para elegir con cuál se vende un artículo.");
 
         g.MapGet("/items", SearchItemsAsync).WithSummary("Busca artículos por nombre, código, código de barras o ATC.");
         g.MapGet("/items/{id:guid}", GetItemAsync);
         g.MapPost("/items", CreateItemAsync).RequireAuthorization(administrar)
+            .RequireOrganizationScope(PermissionCatalog.InventoryManage, "dar de alta artículos")
             .WithSummary("Crea un artículo. Si es vendible, asegura su cobrable \"sin precio\".");
-        g.MapPut("/items/{id:guid}", UpdateItemAsync).RequireAuthorization(administrar);
+        g.MapPut("/items/{id:guid}", UpdateItemAsync).RequireAuthorization(administrar)
+            .RequireOrganizationScope(PermissionCatalog.InventoryManage, "modificar artículos");
 
         g.MapGet("/warehouses", ListWarehousesAsync).WithSummary("Bodegas; asegura la bodega general de cada sede.");
         g.MapPost("/warehouses", CreateWarehouseAsync).RequireAuthorization(administrar);
         g.MapPut("/warehouses/{id:guid}", UpdateWarehouseAsync).RequireAuthorization(administrar);
 
         g.MapGet("/units", ListUnitsAsync).WithSummary("Lista de unidades base; la siembra la primera vez.");
-        g.MapPost("/units", CreateUnitAsync).RequireAuthorization(administrar);
+        g.MapPost("/units", CreateUnitAsync).RequireAuthorization(administrar)
+            .RequireOrganizationScope(PermissionCatalog.InventoryManage, "crear unidades");
         g.MapPut("/units/{id:guid}", UpdateUnitAsync).RequireAuthorization(administrar)
+            .RequireOrganizationScope(PermissionCatalog.InventoryManage, "modificar unidades")
             .WithSummary("Renombra (y propaga a los artículos) o activa/desactiva una unidad.");
 
         g.MapGet("/suppliers", ListSuppliersAsync);
-        g.MapPost("/suppliers", CreateSupplierAsync).RequireAuthorization(administrar);
-        g.MapPut("/suppliers/{id:guid}", UpdateSupplierAsync).RequireAuthorization(administrar);
+        g.MapPost("/suppliers", CreateSupplierAsync).RequireAuthorization(administrar)
+            .RequireOrganizationScope(PermissionCatalog.InventoryManage, "crear proveedores");
+        g.MapPut("/suppliers/{id:guid}", UpdateSupplierAsync).RequireAuthorization(administrar)
+            .RequireOrganizationScope(PermissionCatalog.InventoryManage, "modificar proveedores");
 
         g.MapGet("/stock", StockAsync).WithSummary("Existencias por bodega y lote, valorizadas al promedio.");
         g.MapGet("/kardex", KardexAsync).WithSummary("Movimientos de un artículo en una bodega, con saldo y costo corridos.");
@@ -137,8 +145,13 @@ public static class InventoryEndpoints
         });
 
     private static Task<IResult> UpdateWarehouseAsync(
-        Guid id, WarehouseInput body, ClaimsPrincipal p, WarehouseHandlers h, CancellationToken ct) =>
-        EndpointRun.Org(p, async org => await h.UpdateAsync(org, id, body, ct) is { } dto ? Results.Ok(dto) : Results.NotFound());
+        Guid id, WarehouseInput body, ClaimsPrincipal p, WarehouseHandlers h, LocationScopeResolver scopes,
+        CancellationToken ct) =>
+        EndpointRun.Org(p, async org =>
+        {
+            var alcance = await ScopeRun.ForAsync(p, scopes, org, PermissionCatalog.InventoryManage, ct);
+            return await h.UpdateAsync(org, id, body, alcance, ct) is { } dto ? Results.Ok(dto) : Results.NotFound();
+        });
 
     private static Task<IResult> ListUnitsAsync(
         bool? activeOnly, ClaimsPrincipal p, InventoryUnitHandlers h, CancellationToken ct) =>
@@ -179,9 +192,9 @@ public static class InventoryEndpoints
         IPermissionResolver permisos, InventoryQueryHandlers h, CancellationToken ct) =>
         EndpointRun.Org(p, async org =>
         {
-            if (all == true && !await EndpointRun.HasAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
+            if (all == true && !await EndpointRun.HasEverywhereAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
             {
-                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario.");
+                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario en toda la organización.");
             }
             return Results.Ok(await h.StockAsync(
                 org, EndpointRun.User(p), warehouseId, itemId, q, all ?? false, includeEmpty ?? false, ct));
@@ -206,9 +219,9 @@ public static class InventoryEndpoints
         InventoryQueryHandlers h, CancellationToken ct) =>
         EndpointRun.Org(p, async org =>
         {
-            if (all == true && !await EndpointRun.HasAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
+            if (all == true && !await EndpointRun.HasEverywhereAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
             {
-                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario.");
+                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario en toda la organización.");
             }
             return Results.Ok(await h.DocumentsAsync(org, EndpointRun.User(p), kind, from, to, all ?? false, ct));
         });
@@ -321,9 +334,9 @@ public static class InventoryEndpoints
         CancellationToken ct) =>
         EndpointRun.Org(p, async org =>
         {
-            if (all == true && !await EndpointRun.HasAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
+            if (all == true && !await EndpointRun.HasEverywhereAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
             {
-                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario.");
+                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario en toda la organización.");
             }
             return Results.Ok(await h.ValuationAsync(org, EndpointRun.User(p), warehouseId, all ?? false, ct));
         });
@@ -332,9 +345,9 @@ public static class InventoryEndpoints
         int? days, bool? all, ClaimsPrincipal p, IPermissionResolver permisos, InventoryReportHandlers h, CancellationToken ct) =>
         EndpointRun.Org(p, async org =>
         {
-            if (all == true && !await EndpointRun.HasAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
+            if (all == true && !await EndpointRun.HasEverywhereAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
             {
-                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario.");
+                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario en toda la organización.");
             }
             return Results.Ok(await h.ExpiringAsync(org, EndpointRun.User(p), days ?? InventorySettings.DefaultExpiryAlertDays, all ?? false, ct));
         });
@@ -344,9 +357,9 @@ public static class InventoryEndpoints
         IPermissionResolver permisos, InventoryReportHandlers h, CancellationToken ct) =>
         EndpointRun.Org(p, async org =>
         {
-            if (all == true && !await EndpointRun.HasAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
+            if (all == true && !await EndpointRun.HasEverywhereAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
             {
-                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario.");
+                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario en toda la organización.");
             }
             return Results.Ok(await h.MovementsAsync(org, EndpointRun.User(p), from, to, warehouseId, itemId, type, all ?? false, ct));
         });
@@ -356,9 +369,9 @@ public static class InventoryEndpoints
         CancellationToken ct) =>
         EndpointRun.Org(p, async org =>
         {
-            if (all == true && !await EndpointRun.HasAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
+            if (all == true && !await EndpointRun.HasEverywhereAsync(p, permisos, org, PermissionCatalog.InventoryManage, ct))
             {
-                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario.");
+                return EndpointRun.Forbidden("Ver todas las sedes requiere el permiso de gerente de inventario en toda la organización.");
             }
             return Results.Ok(await h.ConsumptionAsync(org, EndpointRun.User(p), from, to, all ?? false, ct));
         });
@@ -386,6 +399,10 @@ internal static class EndpointRun
         {
             return await action(org);
         }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
+        }
         catch (InsufficientStockException ex)
         {
             return Results.Problem(title: "Sin existencia suficiente", detail: ex.Message, statusCode: StatusCodes.Status409Conflict);
@@ -411,6 +428,15 @@ internal static class EndpointRun
     {
         var roles = principal.FindAll("roles").Select(c => c.Value).ToList();
         return roles.Count > 0 && (await resolver.ResolveAsync(org, roles, ct)).Has(permission);
+    }
+
+    /// <summary>Tiene el permiso con alcance de toda la organización (no limitado a sus sedes).</summary>
+    public static async Task<bool> HasEverywhereAsync(
+        ClaimsPrincipal principal, IPermissionResolver resolver, Guid org, string permission, CancellationToken ct)
+    {
+        var roles = principal.FindAll("roles").Select(c => c.Value).ToList();
+        return roles.Count > 0
+            && (await resolver.ResolveAsync(org, roles, ct)).ScopeOf(permission) is PermissionScope.Organization;
     }
 
     public static IResult Forbidden(string detail) =>

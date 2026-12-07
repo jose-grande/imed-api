@@ -1,4 +1,6 @@
+using IMed.Api.Application.Authorization;
 using System.Security.Claims;
+using IMed.Api.Domain.Invitations;
 using IMed.Api.Domain.Authorization;
 using IMed.Api.WebApi.Http;
 using IMed.Api.Application.Locations;
@@ -149,7 +151,9 @@ public static class LocationsEndpoints
         {
             return Forbidden();
         }
-        return Results.Ok(await handler.HandleAsync(orgId.Value, userId.Value, ct));
+        // El administrador puede operar en cualquier sede: el selector se las ofrece todas.
+        var esAdmin = principal.FindAll("roles").Any(c => c.Value == InvitationRoleNames.OrgAdmin);
+        return Results.Ok(await handler.HandleAsync(orgId.Value, userId.Value, esAdmin, ct));
     }
 
     private static async Task<IResult> CreateAsync(
@@ -207,7 +211,7 @@ public static class LocationsEndpoints
 
     private static async Task<IResult> SetEstablishmentAsync(
         Guid locationId, SetEstablishmentRequest request, ClaimsPrincipal principal,
-        SetEstablishmentCodeHandler handler, CancellationToken ct)
+        SetEstablishmentCodeHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
@@ -216,6 +220,8 @@ public static class LocationsEndpoints
         }
         try
         {
+            (await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct))
+                .EnsureAllows(locationId, "cambiar el código de establecimiento de esa sede");
             var updated = await handler.HandleAsync(
                 new SetEstablishmentCodeCommand(orgId.Value, locationId, request.Code), ct);
             return updated is null ? Results.NotFound() : Results.Ok(updated);
@@ -223,6 +229,10 @@ public static class LocationsEndpoints
         catch (ArgumentException ex)
         {
             return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+        }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
         }
     }
 

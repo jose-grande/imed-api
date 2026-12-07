@@ -291,7 +291,7 @@ public sealed class OverTheCounterSaleHandler(
             await ledger.PostAsync(organizationId, Guid.CreateVersion7(), StockSources.PharmacyDispense, venta.Id, userId, patas, t);
             foreach (var linea in venta.Lines.Where(l => l.ChargeId is not null))
             {
-                await reverseCharge.HandleAsync(organizationId, linea.ChargeId!.Value, $"Venta anulada: {reason}", t);
+                await reverseCharge.HandleAsync(organizationId, linea.ChargeId!.Value, $"Venta anulada: {reason}", ct: t);
             }
             await uow.SaveChangesAsync(t);
             return true;

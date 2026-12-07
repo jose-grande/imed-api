@@ -14,4 +14,13 @@ public interface IRequestLocationContext
 {
     /// <summary>Sede declarada en el request, o null si el cliente no indicó ninguna.</summary>
     Guid? RequestedLocationId { get; }
+
+    /// <summary>Usuario que hace el request (claim <c>sub</c>), o null fuera de un request.</summary>
+    Guid? UserId => null;
+
+    /// <summary>
+    /// Quien hace el request es administrador de la organización (<c>org_admin</c>). Regla del
+    /// producto: el administrador puede todo en todas las sedes, esté asignado o no en Mi equipo.
+    /// </summary>
+    bool IsOrganizationAdmin => false;
 }

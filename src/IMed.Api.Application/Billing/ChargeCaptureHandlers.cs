@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Domain.Billing;
 using IMed.Api.Domain.Billing.Accounts;
@@ -240,13 +241,14 @@ public sealed class CaptureChargeHandler(
 public sealed class ReverseChargeHandler(IBillingAccountRepository accounts)
 {
     public async Task<ChargeDto?> HandleAsync(
-        Guid orgId, Guid chargeId, string reason, CancellationToken ct = default)
+        Guid orgId, Guid chargeId, string reason, LocationScope? scope = null, CancellationToken ct = default)
     {
         var cargo = await accounts.GetChargeForUpdateAsync(orgId, chargeId, ct);
         if (cargo is null)
         {
             return null;
         }
+        scope?.EnsureAllows(cargo.LocationId, "reversar este cargo");
 
         cargo.Reverse(reason);
         await accounts.UpdateChargeAsync(cargo, ct);

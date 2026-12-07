@@ -59,11 +59,17 @@ public static class AuthorizationEndpoints
         // estado normal de quien todavía no eligió organización.
         if (orgId is null || roles.Count == 0)
         {
-            return Results.Ok(new MyPermissionsResponse([]));
+            return Results.Ok(new MyPermissionsResponse([], []));
         }
 
         var effective = await resolver.ResolveAsync(orgId.Value, roles, ct);
-        return Results.Ok(new MyPermissionsResponse(effective.Codes.Order(StringComparer.Ordinal).ToList()));
+        // Los permisos limitados a las sedes del usuario: el portal los usa para no ofrecer lo que
+        // el servidor va a rechazar (una lista general, la de otra sede).
+        var limitados = effective.Codes
+            .Where(c => effective.ScopeOf(c) is { } alcance && alcance < PermissionScope.Organization)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+        return Results.Ok(new MyPermissionsResponse(effective.Codes.Order(StringComparer.Ordinal).ToList(), limitados));
     }
 
     private static async Task<IResult> GetMatrixAsync(
@@ -154,7 +160,8 @@ public static class AuthorizationEndpoints
     }
 }
 
-public sealed record MyPermissionsResponse(IReadOnlyList<string> Permissions);
+/// <param name="LocationScoped">De <paramref name="Permissions"/>, los que solo valen en las sedes asignadas al usuario.</param>
+public sealed record MyPermissionsResponse(IReadOnlyList<string> Permissions, IReadOnlyList<string> LocationScoped);
 
 public sealed record SetGrantRequest(string RoleCode, string PermissionCode, GrantAction Action);
 

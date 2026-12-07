@@ -36,13 +36,15 @@ public static class ConsultationBillingEndpoints
         app.MapPut("/api/billing/settings", PutSettingsAsync)
             .WithTags("Billing · Consultas")
             .WithName("UpdateBillingSettings")
-            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise))
+            .RequireOrganizationScope(PermissionCatalog.BillingSupervise, "cambiar los ajustes de cobro");
 
         app.MapPost("/api/billing/catalog/specialties/{code}", ActivateSpecialtyAsync)
             .WithTags("Billing · Consultas")
             .WithName("ActivateSpecialty")
             .WithSummary("Crea las tres consultas (primera vez, control, emergencia) de una especialidad, sin precio.")
-            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise))
+            .RequireOrganizationScope(PermissionCatalog.BillingSupervise, "agregar consultas al catálogo");
 
         return app;
     }

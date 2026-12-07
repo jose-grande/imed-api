@@ -17,20 +17,19 @@ public sealed class PermissionMatrixRepository(AppDbContext db) : IPermissionMat
         return rows.Select(r => (r.Code, r.Module, r.Description)).ToList();
     }
 
-    public async Task<IReadOnlyList<(Guid? OrganizationId, string RoleCode, string PermissionCode, bool Denied)>>
-        ListGrantsAsync(Guid organizationId, CancellationToken ct = default)
+    public async Task<IReadOnlyList<GrantRow>> ListGrantsAsync(Guid organizationId, CancellationToken ct = default)
     {
         var rows = await db.RolePermissions.AsNoTracking()
             .Where(x => x.OrganizationId == null || x.OrganizationId == organizationId)
-            .Select(x => new { x.OrganizationId, x.RoleCode, x.PermissionCode, x.Denied })
+            .Select(x => new { x.OrganizationId, x.RoleCode, x.PermissionCode, x.Denied, x.Scope })
             .ToListAsync(ct);
-        return rows.Select(r => (r.OrganizationId, r.RoleCode, r.PermissionCode, r.Denied)).ToList();
+        return rows.Select(r => new GrantRow(r.OrganizationId, r.RoleCode, r.PermissionCode, r.Denied, r.Scope)).ToList();
     }
 
     public async Task ApplyGrantsAsync(
         Guid organizationId,
         string roleCode,
-        IReadOnlyList<(string PermissionCode, GrantAction Action)> changes,
+        IReadOnlyList<(string PermissionCode, GrantAction Action, PermissionScope Scope)> changes,
         TimeProvider timeProvider,
         CancellationToken ct = default)
     {
@@ -41,7 +40,7 @@ public sealed class PermissionMatrixRepository(AppDbContext db) : IPermissionMat
                         && codes.Contains(x.PermissionCode))
             .ToListAsync(ct);
 
-        foreach (var (permissionCode, action) in changes)
+        foreach (var (permissionCode, action, scope) in changes)
         {
             var current = existing.FirstOrDefault(x => x.PermissionCode == permissionCode);
             if (current is not null)
@@ -55,7 +54,7 @@ public sealed class PermissionMatrixRepository(AppDbContext db) : IPermissionMat
                 continue;
             }
             db.RolePermissions.Add(RolePermission.Create(
-                roleCode, permissionCode, PermissionScope.Organization,
+                roleCode, permissionCode, scope,
                 organizationId: organizationId, denied: action == GrantAction.Deny,
                 timeProvider: timeProvider));
         }

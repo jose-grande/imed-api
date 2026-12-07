@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using System.Security.Claims;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Application.Billing;
@@ -70,7 +71,7 @@ public static class BillingFiscalEndpoints
 
     private static async Task<IResult> ProvisionSetupAsync(
         ProvisionFiscalRequest request, ClaimsPrincipal principal,
-        ProvisionFiscalRegimeHandler handler, CancellationToken ct)
+        ProvisionFiscalRegimeHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
@@ -79,6 +80,7 @@ public static class BillingFiscalEndpoints
         }
         try
         {
+            (await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct)).EnsureOrganization("configurar el régimen fiscal");
             return Results.Ok(await handler.HandleAsync(
                 orgId.Value, request.RegimeCode ?? "HN_SAR_CAI",
                 request.IssuerTaxId, request.IssuerLegalName, ct));
@@ -87,6 +89,10 @@ public static class BillingFiscalEndpoints
         {
             return Results.Problem(
                 title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+        }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
         }
     }
 
@@ -99,7 +105,7 @@ public static class BillingFiscalEndpoints
 
     private static async Task<IResult> RegisterAuthorizationAsync(
         RegisterAuthorizationRequest request, ClaimsPrincipal principal,
-        RegisterFiscalAuthorizationHandler handler, CancellationToken ct)
+        RegisterFiscalAuthorizationHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
@@ -108,6 +114,7 @@ public static class BillingFiscalEndpoints
         }
         try
         {
+            (await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct)).EnsureAllows(request.LocationId, "registrar un CAI en esa sede");
             var creada = await handler.HandleAsync(new RegisterFiscalAuthorizationCommand(
                 orgId.Value, request.LocationId, request.DocumentTypeId, request.Cai,
                 request.EmissionPointCode, request.RangeFrom, request.RangeTo, request.LimitDate,
@@ -119,36 +126,45 @@ public static class BillingFiscalEndpoints
             return Results.Problem(
                 title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
         }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
+        }
     }
 
     private static async Task<IResult> RevokeAuthorizationAsync(
         Guid authorizationId, ClaimsPrincipal principal,
-        RevokeFiscalAuthorizationHandler handler, CancellationToken ct)
+        RevokeFiscalAuthorizationHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
         {
             return Forbidden();
         }
-        var result = await handler.HandleAsync(orgId.Value, authorizationId, ct);
-        return result is null ? Results.NotFound() : Results.Ok(result);
+        return await ScopeRun.Guard(async () =>
+        {
+            var result = await handler.HandleAsync(orgId.Value, authorizationId, await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct), ct);
+            return result is null ? Results.NotFound() : Results.Ok(result);
+        });
     }
 
     private static async Task<IResult> ListCashPointsAsync(
-        ClaimsPrincipal principal, ListCashPointsHandler handler, IPermissionResolver permisos, CancellationToken ct)
+        ClaimsPrincipal principal, ListCashPointsHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
         {
             return Forbidden();
         }
-        var todas = await EndpointRun.HasAsync(principal, permisos, orgId.Value, PermissionCatalog.BillingSupervise, ct);
+        // Quien supervisa en toda la organización ve todas las cajas; los demás (incluido quien
+        // supervisa solo sus sedes), las de sus sedes asignadas.
+        var todas = (await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct)).IsOrganization;
         return Results.Ok(await handler.HandleAsync(orgId.Value, EndpointRun.User(principal), todas, ct));
     }
 
     private static async Task<IResult> CreateCashPointAsync(
         CreateCashPointRequest request, ClaimsPrincipal principal,
-        CreateCashPointHandler handler, CancellationToken ct)
+        CreateCashPointHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
@@ -157,6 +173,7 @@ public static class BillingFiscalEndpoints
         }
         try
         {
+            (await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct)).EnsureAllows(request.LocationId, "crear una caja en esa sede");
             var creada = await handler.HandleAsync(new CreateCashPointCommand(
                 orgId.Value, request.LocationId, request.Code, request.Name,
                 request.EmissionPointCode, request.Profile,
@@ -173,11 +190,15 @@ public static class BillingFiscalEndpoints
             return Results.Problem(
                 title: "Estado inválido", detail: ex.Message, statusCode: StatusCodes.Status409Conflict);
         }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
+        }
     }
 
     private static async Task<IResult> SetCashPointActiveAsync(
         Guid cashPointId, SetCashPointActiveRequest request, ClaimsPrincipal principal,
-        SetCashPointActiveHandler handler, CancellationToken ct)
+        SetCashPointActiveHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
@@ -186,8 +207,12 @@ public static class BillingFiscalEndpoints
         }
         try
         {
-            var result = await handler.HandleAsync(orgId.Value, cashPointId, request.Active, ct);
+            var result = await handler.HandleAsync(orgId.Value, cashPointId, request.Active, await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct), ct);
             return result is null ? Results.NotFound() : Results.Ok(result);
+        }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
         }
         catch (InvalidOperationException ex)
         {

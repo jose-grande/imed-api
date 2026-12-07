@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Domain.Billing.Cash;
 using IMed.Api.Domain.Billing.Fiscal;
@@ -39,8 +40,10 @@ public static class CreditNoteMapper
 public sealed record CreditNoteLineRequest(Guid InvoiceLineId, decimal Quantity);
 
 /// <param name="Lines">Vacío o null: se acredita todo lo que queda de la factura (nota total).</param>
+/// <param name="Scope">Dónde supervisa quien la emite (<c>billing.supervise</c>). Nulo = sin límite.</param>
 public sealed record IssueCreditNoteCommand(
-    Guid OrganizationId, Guid InvoiceId, string Reason, Guid IssuedBy, IReadOnlyList<CreditNoteLineRequest>? Lines);
+    Guid OrganizationId, Guid InvoiceId, string Reason, Guid IssuedBy, IReadOnlyList<CreditNoteLineRequest>? Lines,
+    LocationScope? Scope = null);
 
 public sealed record IssueCreditNoteResult(CreditNoteDto? CreditNote, IssueRejection? Rejected)
 {
@@ -89,6 +92,7 @@ public sealed class IssueCreditNoteHandler(
         {
             return IssueCreditNoteResult.Reject("factura_inexistente", "La factura no existe o no está emitida.");
         }
+        cmd.Scope?.EnsureAllows(factura.LocationId ?? original.LocationId, "emitir una nota de crédito sobre esta factura");
         if (factura.Status is InvoiceStatus.Voided or InvoiceStatus.Credited or InvoiceStatus.Draft)
         {
             return IssueCreditNoteResult.Reject(

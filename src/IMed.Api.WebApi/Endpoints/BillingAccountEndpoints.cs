@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Abstractions;
 using System.Security.Claims;
 using IMed.Api.Application.Billing;
@@ -215,7 +216,7 @@ public static class BillingAccountEndpoints
 
     private static async Task<IResult> ReverseAsync(
         Guid chargeId, ReverseChargeRequest request, ClaimsPrincipal principal,
-        ReverseChargeHandler handler, CancellationToken ct)
+        ReverseChargeHandler handler, LocationScopeResolver scopes, CancellationToken ct)
     {
         var orgId = ParseOrganizationId(principal);
         if (orgId is null)
@@ -224,8 +225,13 @@ public static class BillingAccountEndpoints
         }
         try
         {
-            var cargo = await handler.HandleAsync(orgId.Value, chargeId, request.Reason, ct);
+            var alcance = await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct);
+            var cargo = await handler.HandleAsync(orgId.Value, chargeId, request.Reason, alcance, ct);
             return cargo is null ? Results.NotFound() : Results.Ok(cargo);
+        }
+        catch (OutOfLocationScopeException ex)
+        {
+            return ScopeRun.OutOfScope(ex);
         }
         catch (ArgumentException ex)
         {

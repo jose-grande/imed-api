@@ -35,8 +35,15 @@ public sealed class PermissionSeeder(
         await using var scope = scopeFactory.CreateAsyncScope();
         var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        var addedPermissions = await SyncCatalogAsync(db, cancellationToken);
+        var newCodes = await SyncCatalogAsync(db, cancellationToken);
+        var addedPermissions = newCodes.Count;
         var addedGrants = await SyncBaseMatrixAsync(db, cancellationToken);
+        var derived = await DeriveOrganizationVariantsAsync(db, newCodes, cancellationToken);
+        if (derived > 0)
+        {
+            logger.LogInformation(
+                "Matriz de permisos: {Count} personalización(es) de organización copiadas a permisos nuevos.", derived);
+        }
         var addedRules = await SyncFhirRulesAsync(db, cancellationToken);
 
         if (addedPermissions > 0 || addedGrants > 0 || addedRules > 0)
@@ -59,7 +66,7 @@ public sealed class PermissionSeeder(
         }
     }
 
-    private static async Task<int> SyncCatalogAsync(AppDbContext db, CancellationToken ct)
+    private static async Task<IReadOnlyList<string>> SyncCatalogAsync(AppDbContext db, CancellationToken ct)
     {
         var existing = await db.Permissions.AsNoTracking()
             .Select(p => p.Code)
@@ -73,11 +80,63 @@ public sealed class PermissionSeeder(
 
         if (toAdd.Count == 0)
         {
-            return 0;
+            return [];
         }
         db.Permissions.AddRange(toAdd);
         await db.SaveChangesAsync(ct);
-        return toAdd.Count;
+        return toAdd.Select(p => p.Code).ToList();
+    }
+
+    /// <summary>
+    /// Cuando un permiso nuevo sale de partir otro (<see cref="PermissionCatalog.Derived"/>), copia
+    /// las personalizaciones de cada organización: si una clínica le dio <c>billing.supervise</c> a
+    /// un rol que la plantilla no se lo da, ese rol recibe también <c>billing.pricing</c>; si se lo
+    /// quitó, también pierde el nuevo. Así la partición no cambia quién puede qué.
+    ///
+    /// <para>Corre solo el arranque en que el permiso nuevo entra al catálogo. Después, lo que la
+    /// clínica haga con cada uno es independiente.</para>
+    /// </summary>
+    private async Task<int> DeriveOrganizationVariantsAsync(
+        AppDbContext db, IReadOnlyList<string> newCodes, CancellationToken ct)
+    {
+        var total = 0;
+        foreach (var (permission, source) in PermissionCatalog.Derived.Where(d => newCodes.Contains(d.Permission)))
+        {
+            var template = (await db.RolePermissions.AsNoTracking()
+                    .Where(x => x.OrganizationId == null && x.PermissionCode == permission && !x.Denied)
+                    .Select(x => x.RoleCode)
+                    .ToListAsync(ct))
+                .ToHashSet(StringComparer.Ordinal);
+            var variants = await db.RolePermissions.AsNoTracking()
+                .Where(x => x.OrganizationId != null && x.PermissionCode == source)
+                .Select(x => new { x.OrganizationId, x.RoleCode, x.Denied })
+                .ToListAsync(ct);
+            var existing = (await db.RolePermissions.AsNoTracking()
+                    .Where(x => x.OrganizationId != null && x.PermissionCode == permission)
+                    .Select(x => new { x.OrganizationId, x.RoleCode })
+                    .ToListAsync(ct))
+                .Select(x => $"{x.OrganizationId}|{x.RoleCode}")
+                .ToHashSet(StringComparer.Ordinal);
+
+            var toAdd = variants
+                .Where(v => !PermissionCatalog.IsLocked(v.RoleCode))
+                .Where(v => !existing.Contains($"{v.OrganizationId}|{v.RoleCode}"))
+                // Solo lo que difiere de la plantilla del permiso nuevo: una variante igual a la
+                // plantilla la congelaría sin motivo.
+                .Where(v => v.Denied == template.Contains(v.RoleCode))
+                .Select(v => RolePermission.Create(
+                    v.RoleCode, permission, PermissionScope.Organization,
+                    organizationId: v.OrganizationId, denied: v.Denied, timeProvider: timeProvider))
+                .ToList();
+            if (toAdd.Count == 0)
+            {
+                continue;
+            }
+            db.RolePermissions.AddRange(toAdd);
+            await db.SaveChangesAsync(ct);
+            total += toAdd.Count;
+        }
+        return total;
     }
 
     private async Task<int> SyncBaseMatrixAsync(AppDbContext db, CancellationToken ct)

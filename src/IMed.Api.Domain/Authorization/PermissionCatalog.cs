@@ -66,6 +66,14 @@ public static class PermissionCatalog
     public const string BillingInvoice = "billing.invoice";
     public const string BillingSupervise = "billing.supervise";
 
+    /// <summary>
+    /// Mantener los tarifarios: crear listas de precios, fijar y quitar precios. Separado de
+    /// <see cref="BillingSupervise"/> para poder delegar los precios sin dar anulaciones ni CAI.
+    /// Admite alcance por sede: con alcance <see cref="PermissionScope.Location"/> solo se tocan
+    /// las listas de las sedes asignadas al usuario, nunca las generales ni las de otras sedes.
+    /// </summary>
+    public const string BillingPricing = "billing.pricing";
+
     // --- Inventario y farmacia (plan de salida a producción, F0.7) -----------
     /// <summary>Ver existencias, lotes, kardex, artículos, bodegas y proveedores.</summary>
     public const string InventoryRead = "inventory.read";
@@ -135,6 +143,26 @@ public static class PermissionCatalog
     public static IReadOnlyList<string> VisibleRoles =>
         Roles.Where(r => !HiddenRoles.Contains(r, StringComparer.Ordinal)).ToList();
 
+    /// <summary>
+    /// Permisos que la organización puede limitar a las sedes del usuario
+    /// (<see cref="PermissionScope.Location"/>). Solo los que el API sabe aplicar por sede: un
+    /// alcance que nadie respeta sería una promesa falsa en la pantalla de roles.
+    /// </summary>
+    public static IReadOnlyList<string> LocationScopable => [BillingPricing, BillingSupervise, InventoryManage];
+
+    public static bool SupportsLocationScope(string permissionCode) =>
+        LocationScopable.Contains(permissionCode, StringComparer.Ordinal);
+
+    /// <summary>
+    /// Permisos nuevos que salen de partir uno existente. La primera vez que el sembrador agrega el
+    /// nuevo, copia a él las personalizaciones que cada organización tenía sobre el de origen, para
+    /// que nadie gane ni pierda acceso por la partición.
+    /// </summary>
+    public static IReadOnlyList<(string Permission, string DerivedFrom)> Derived =>
+    [
+        (BillingPricing, BillingSupervise),
+    ];
+
     public static IReadOnlyList<(string Code, string Module, string Description)> All =>
     [
         (LabRead, "lab", "Ver el laboratorio: worklists, órdenes, resultados"),
@@ -159,6 +187,7 @@ public static class PermissionCatalog
         (BillingCollect, "billing", "Cobrar, emitir documentos y arquear el propio turno"),
         (BillingInvoice, "billing", "Emitir facturas sin cobrarlas (crédito, aseguradoras, pago posterior)"),
         (BillingSupervise, "billing", "Autorizar descuentos y anulaciones, gestionar CAI y arqueos ajenos"),
+        (BillingPricing, "billing", "Mantener los tarifarios: listas de precios y sus precios"),
 
         (InventoryRead, "inventory", "Ver existencias, lotes, kardex, artículos y proveedores"),
         (InventoryOperate, "inventory", "Registrar entradas de compra, traslados, consumo interno y conteos"),
@@ -183,7 +212,7 @@ public static class PermissionCatalog
         ("org_admin", RecordSearchDemographics), ("org_admin", RecordReadAny), ("org_admin", LabResultReadAny),
         ("org_admin", RecordWrite), ("org_admin", RecordPreclinic), ("org_admin", AgendaRead),
         ("org_admin", BillingRead), ("org_admin", BillingCharge), ("org_admin", BillingCollect), ("org_admin", BillingSupervise),
-        ("org_admin", BillingInvoice),
+        ("org_admin", BillingInvoice), ("org_admin", BillingPricing),
         ("org_admin", OrgManage), ("org_admin", OrgTeamManage), ("org_admin", OrgLocationsManage), ("org_admin", OrgPolicyManage),
         ("org_admin", InventoryRead), ("org_admin", InventoryOperate), ("org_admin", InventoryManage),
         ("org_admin", PharmacyDispense), ("org_admin", PharmacySell),
@@ -227,7 +256,7 @@ public static class PermissionCatalog
 
         ("billing_supervisor", BillingRead), ("billing_supervisor", BillingCharge),
         ("billing_supervisor", BillingCollect), ("billing_supervisor", BillingSupervise),
-        ("billing_supervisor", BillingInvoice),
+        ("billing_supervisor", BillingInvoice), ("billing_supervisor", BillingPricing),
         ("billing_supervisor", RecordSearchDemographics),
 
         // Inventario y farmacia (F0.7). Farmacia identifica al paciente para despachar o vender,

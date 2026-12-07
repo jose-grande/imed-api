@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Domain.Billing.Cash;
 using IMed.Api.Domain.Billing.Invoicing;
@@ -270,20 +271,27 @@ public sealed record SessionPaymentsResult(IReadOnlyList<PaymentDto>? Payments, 
 /// cerrar en <see cref="GetSessionTenderSummaryHandler"/>, que oculta el efectivo hasta el cierre.
 /// Con el turno cerrado ya no hay nada que proteger.</para>
 /// </summary>
-public sealed class ListSessionPaymentsHandler(ICashRepository cash)
+public sealed class ListSessionPaymentsHandler(ICashRepository cash, IFiscalRepository fiscal)
 {
-    /// <param name="canSeeOpenSession">Tiene <c>billing.supervise</c>.</param>
+    /// <param name="supervision">
+    /// Dónde supervisa quien pregunta (<c>billing.supervise</c>): ve los cobros de un turno abierto
+    /// solo si la caja es de una de esas sedes.
+    /// </param>
     public async Task<SessionPaymentsResult> HandleAsync(
-        Guid orgId, Guid sessionId, bool canSeeOpenSession, CancellationToken ct = default)
+        Guid orgId, Guid sessionId, LocationScope supervision, CancellationToken ct = default)
     {
         var turno = await cash.GetSessionAsync(orgId, sessionId, ct);
         if (turno is null)
         {
             return SessionPaymentsResult.Missing;
         }
-        if (turno.IsOpen && !canSeeOpenSession)
+        if (turno.IsOpen)
         {
-            return SessionPaymentsResult.Denied;
+            var caja = await fiscal.GetCashPointAsync(orgId, turno.CashPointId, ct);
+            if (!supervision.Allows(caja?.LocationId))
+            {
+                return SessionPaymentsResult.Denied;
+            }
         }
         var pagos = await cash.ListPaymentsAsync(orgId, sessionId, ct);
         return SessionPaymentsResult.Ok(pagos.Select(ReceivePaymentHandler.ToDto).ToList());

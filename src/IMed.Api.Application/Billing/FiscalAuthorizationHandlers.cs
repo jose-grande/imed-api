@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Domain.Billing.Fiscal;
 
@@ -157,13 +158,14 @@ public sealed class RevokeFiscalAuthorizationHandler(
     IFiscalRepository repo, IClinicClock clock, FiscalAlertOptions options)
 {
     public async Task<FiscalAuthorizationDto?> HandleAsync(
-        Guid orgId, Guid authorizationId, CancellationToken ct = default)
+        Guid orgId, Guid authorizationId, LocationScope? scope = null, CancellationToken ct = default)
     {
         var auth = await repo.GetAuthorizationAsync(orgId, authorizationId, ct);
         if (auth is null)
         {
             return null;
         }
+        scope?.EnsureAllows(auth.LocationId, $"revocar el CAI {auth.Cai}");
 
         auth.Revoke();
         await repo.UpdateAuthorizationAsync(auth, ct);

@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using Microsoft.Extensions.Logging;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Domain.Billing.Accounts;
@@ -510,7 +511,7 @@ public sealed class VoidInvoiceHandler(
     public const int VoidWindowDays = 1;
 
     public async Task<IssueInvoiceResult> HandleAsync(
-        Guid orgId, Guid invoiceId, string reason, CancellationToken ct = default)
+        Guid orgId, Guid invoiceId, string reason, LocationScope? scope = null, CancellationToken ct = default)
     {
         if (string.IsNullOrWhiteSpace(reason))
         {
@@ -522,6 +523,7 @@ public sealed class VoidInvoiceHandler(
         {
             return IssueInvoiceResult.Reject("factura_inexistente", "La factura no existe.");
         }
+        scope?.EnsureAllows(factura.LocationId ?? documento?.LocationId, "anular esta factura");
         if (factura.Status == InvoiceStatus.Voided)
         {
             return IssueInvoiceResult.Ok(InvoiceMapper.ToDto(factura, documento));

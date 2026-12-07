@@ -1,3 +1,4 @@
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Domain.Billing.Cash;
 
@@ -79,14 +80,16 @@ public sealed class PaymentTerminalHandlers(
         return PaymentTerminalMapper.ToDto(terminal);
     }
 
+    /// <param name="scope">Dónde supervisa quien lo hace (<c>billing.supervise</c>). Nulo = sin límite.</param>
     public async Task<PaymentTerminalDto?> SetActiveAsync(
-        Guid orgId, Guid terminalId, bool active, CancellationToken ct = default)
+        Guid orgId, Guid terminalId, bool active, LocationScope? scope = null, CancellationToken ct = default)
     {
         var t = await terminals.GetAsync(orgId, terminalId, ct);
         if (t is null)
         {
             return null;
         }
+        scope?.EnsureAllows(t.LocationId, $"modificar el POS '{t.Name}'");
         t.SetActive(active);
         await terminals.UpdateAsync(t, ct);
         return PaymentTerminalMapper.ToDto(t);

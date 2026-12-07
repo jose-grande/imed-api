@@ -4,9 +4,11 @@ using FluentAssertions;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Domain.Authorization;
 using IMed.Api.Infrastructure.Persistence;
+using IMed.Api.Infrastructure.Persistence.Seeding;
 using IMed.Api.IntegrationTests.Infrastructure;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging.Abstractions;
 using Xunit;
 
 namespace IMed.Api.IntegrationTests.Authorization;
@@ -421,6 +423,94 @@ public sealed class PermissionMatrixTests(ImedApiFixture fixture) : IAsyncLifeti
             "restaurar un rol no toca a los demás");
     }
 
+    // --- Alcance por sede (tarifarios delegados) -----------------------------------------
+
+    [Fact]
+    public async Task LimitarASusSedes_esUnaPersonalizacion_yVolverAOrganizacionLaBorra()
+    {
+        var (client, _) = await AdminOrgAsync();
+
+        await PutScopeAsync(client, "billing_supervisor", PermissionCatalog.BillingPricing, "Location");
+        var fila = await FilaAsync(client, PermissionCatalog.BillingPricing);
+        fila.LocationScopable.Should().BeTrue();
+        fila.LocationScopedRoles.Should().Equal("billing_supervisor");
+        fila.ByRole["billing_supervisor"].Should().Be("Granted");
+
+        await PutScopeAsync(client, "billing_supervisor", PermissionCatalog.BillingPricing, "Organization");
+        fila = await FilaAsync(client, PermissionCatalog.BillingPricing);
+        fila.LocationScopedRoles.Should().BeEmpty();
+        fila.ByRole["billing_supervisor"].Should().Be("Template", "igual a la plantilla: no queda variante");
+    }
+
+    [Fact]
+    public async Task SoloSeLimitaASedeLoQueElApiSabeAplicarPorSede()
+    {
+        var (client, _) = await AdminOrgAsync();
+
+        (await client.PutAsJsonAsync("/api/authorization/roles/billing_supervisor/permissions", new
+        {
+            changes = new[] { new { permissionCode = PermissionCatalog.BillingCollect, enabled = true, scope = "Location" } },
+        })).StatusCode.Should().Be(HttpStatusCode.BadRequest, "cobrar no se limita por la matriz: la caja ya es de una sede");
+
+        (await client.PutAsJsonAsync("/api/authorization/roles/org_admin/permissions", new
+        {
+            changes = new[] { new { permissionCode = PermissionCatalog.BillingPricing, enabled = true, scope = "Location" } },
+        })).StatusCode.Should().Be(HttpStatusCode.Conflict, "el administrador puede todo en todas las sedes");
+
+        (await FilaAsync(client, PermissionCatalog.BillingCollect)).LocationScopable.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task ElPermisoDeTarifarios_heredaLasPersonalizacionesDeSupervisar_alAparecer()
+    {
+        // billing.pricing sale de partir billing.supervise. Una clínica que le había dado
+        // supervisar al facturador, o se lo había quitado al jefe, tiene que seguir igual.
+        var org = Guid.NewGuid();
+        var otra = Guid.NewGuid();
+        using var scope = fixture.Factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
+
+        // Simula la instalación anterior: sin billing.pricing en el catálogo ni en la matriz.
+        await db.RolePermissions.Where(x => x.PermissionCode == PermissionCatalog.BillingPricing).ExecuteDeleteAsync();
+        await db.Permissions.Where(x => x.Code == PermissionCatalog.BillingPricing).ExecuteDeleteAsync();
+        db.RolePermissions.AddRange(
+            RolePermission.Create("billing_clerk", PermissionCatalog.BillingSupervise, organizationId: org),
+            RolePermission.Create("billing_supervisor", PermissionCatalog.BillingSupervise, organizationId: org, denied: true));
+        await db.SaveChangesAsync();
+
+        await new PermissionSeeder(
+                fixture.Factory.Services.GetRequiredService<IServiceScopeFactory>(), TimeProvider.System,
+                NullLogger<PermissionSeeder>.Instance)
+            .StartAsync(CancellationToken.None);
+
+        var resolver = scope.ServiceProvider.GetRequiredService<IPermissionResolver>();
+        await resolver.InvalidateAsync(org, null);
+        (await resolver.ResolveAsync(org, ["billing_clerk"])).Has(PermissionCatalog.BillingPricing)
+            .Should().BeTrue("la clínica le había dado supervisar");
+        (await resolver.ResolveAsync(org, ["billing_supervisor"])).Has(PermissionCatalog.BillingPricing)
+            .Should().BeFalse("la clínica le había quitado supervisar");
+        (await resolver.ResolveAsync(otra, ["billing_supervisor"])).Has(PermissionCatalog.BillingPricing)
+            .Should().BeTrue("las demás clínicas reciben la plantilla");
+        (await resolver.ResolveAsync(otra, ["billing_clerk"])).Has(PermissionCatalog.BillingPricing)
+            .Should().BeFalse();
+    }
+
+    private static async Task PutScopeAsync(HttpClient client, string rol, string permiso, string alcance)
+    {
+        var resp = await client.PutAsJsonAsync($"/api/authorization/roles/{rol}/permissions", new
+        {
+            changes = new[] { new { permissionCode = permiso, enabled = true, scope = alcance } },
+        });
+        resp.StatusCode.Should().Be(HttpStatusCode.NoContent);
+    }
+
+    private static async Task<MatrixRowProbe> FilaAsync(HttpClient client, string permiso)
+    {
+        var matriz = await (await client.GetAsync("/api/authorization/matrix"))
+            .Content.ReadFromJsonAsync<MatrixProbe>();
+        return matriz!.Permissions.Single(p => p.Code == permiso);
+    }
+
     private static async Task PutRolAsync(HttpClient client, string rol, params (string Code, bool Enabled)[] cambios)
     {
         var resp = await client.PutAsJsonAsync($"/api/authorization/roles/{rol}/permissions", new
@@ -462,5 +552,6 @@ public sealed class PermissionMatrixTests(ImedApiFixture fixture) : IAsyncLifeti
         IReadOnlyList<string> Roles, IReadOnlyList<MatrixRowProbe> Permissions, IReadOnlyList<string> LockedRoles);
 
     private sealed record MatrixRowProbe(
-        string Code, string Module, string Description, IReadOnlyDictionary<string, string> ByRole);
+        string Code, string Module, string Description, IReadOnlyDictionary<string, string> ByRole,
+        bool LocationScopable = false, IReadOnlyList<string>? LocationScopedRoles = null);
 }

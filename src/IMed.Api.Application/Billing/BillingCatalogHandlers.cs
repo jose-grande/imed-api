@@ -1,4 +1,5 @@
 using IMed.Api.Application.Abstractions;
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Locations;
 using IMed.Api.Domain.Billing.Catalog;
 
@@ -248,7 +249,8 @@ public sealed record PriceListDto(
     bool Active,
     bool InEffect,
     Guid? LocationId = null,
-    string? LocationName = null);
+    string? LocationName = null,
+    bool Editable = true);
 
 public sealed record PriceListItemDto(
     Guid Id,
@@ -265,23 +267,46 @@ public sealed record PriceListItemDto(
 public sealed class ListPriceListsHandler(
     IBillingCatalogRepository repo, ILocationRepository locations, IClinicClock clock)
 {
-    public async Task<IReadOnlyList<PriceListDto>> HandleAsync(Guid orgId, CancellationToken ct = default)
+    /// <param name="editScope">
+    /// Dónde puede editar quien pregunta (<c>billing.pricing</c>). Todos ven todas las listas —para
+    /// saber qué precio rige hace falta ver también las generales—, pero cada una dice si la puede
+    /// tocar. Nulo = toda la organización.
+    /// </param>
+    public async Task<IReadOnlyList<PriceListDto>> HandleAsync(
+        Guid orgId, LocationScope? editScope = null, CancellationToken ct = default)
     {
         var today = clock.Today();
         var rows = await repo.ListPriceListsAsync(orgId, ct);
         // Incluye las sedes desactivadas: una lista vieja sigue diciendo de qué sede era.
         var sedes = (await locations.ListAsync(orgId, activeOnly: false, ct)).ToDictionary(s => s.Id, s => s.Name);
-        return rows.Select(l => PriceListMapper.ToDto(l, today, sedes)).ToList();
+        return rows.Select(l => PriceListMapper.ToDto(l, today, sedes, editScope)).ToList();
     }
 }
 
 internal static class PriceListMapper
 {
-    public static PriceListDto ToDto(PriceList l, DateOnly today, IReadOnlyDictionary<Guid, string> sedes) => new(
+    public static PriceListDto ToDto(
+        PriceList l, DateOnly today, IReadOnlyDictionary<Guid, string> sedes, LocationScope? editScope = null) => new(
         l.Id, l.Code, l.Name, l.Kind.ToString(), l.Currency, l.Priority,
         l.ValidFrom, l.ValidTo, l.Active, l.IsInEffectOn(today),
         l.LocationId,
-        l.LocationId is { } sede ? sedes.GetValueOrDefault(sede) : null);
+        l.LocationId is { } sede ? sedes.GetValueOrDefault(sede) : null,
+        Editable: editScope?.Allows(l.LocationId) ?? true);
+
+    /// <summary>
+    /// Frena la escritura sobre una lista fuera del alcance del usuario. Una lista general cambia el
+    /// precio en todas las sedes, así que solo la toca quien tiene alcance de organización.
+    /// </summary>
+    public static void EnsureEditable(PriceList lista, LocationScope? scope)
+    {
+        if (scope is null || scope.Allows(lista.LocationId))
+        {
+            return;
+        }
+        throw new OutOfLocationScopeException(lista.LocationId is null
+            ? $"El tarifario '{lista.Name}' rige en todas las sedes: solo lo modifica un administrador o alguien con tarifarios de toda la organización."
+            : $"El tarifario '{lista.Name}' es de otra sede: solo puede modificar los tarifarios de sus sedes.");
+    }
 }
 
 public sealed record CreatePriceListCommand(
@@ -293,13 +318,22 @@ public sealed record CreatePriceListCommand(
     DateOnly? ValidTo,
     int Priority,
     string? Currency,
-    Guid? LocationId = null);
+    Guid? LocationId = null,
+    LocationScope? Scope = null);
 
 public sealed class CreatePriceListHandler(
     IBillingCatalogRepository repo, ILocationRepository locations, IClinicClock clock)
 {
     public async Task<PriceListDto> HandleAsync(CreatePriceListCommand cmd, CancellationToken ct = default)
     {
+        var sedeLista = cmd.LocationId is { } pedida && pedida != Guid.Empty ? pedida : (Guid?)null;
+        if (cmd.Scope is { } alcance && !alcance.Allows(sedeLista))
+        {
+            throw new OutOfLocationScopeException(sedeLista is null
+                ? "Solo puede crear tarifarios de sus sedes: elija la sede. Las listas para todas las sedes las crea un administrador."
+                : "Solo puede crear tarifarios de sus sedes.");
+        }
+
         if (await repo.PriceListCodeExistsAsync(cmd.OrganizationId, cmd.Code, ct))
         {
             throw new InvalidOperationException($"Ya existe un tarifario con el código '{cmd.Code}'.");
@@ -324,7 +358,7 @@ public sealed class CreatePriceListHandler(
             locationId: cmd.LocationId);
 
         await repo.AddPriceListAsync(lista, ct);
-        return PriceListMapper.ToDto(lista, clock.Today(), sedes);
+        return PriceListMapper.ToDto(lista, clock.Today(), sedes, cmd.Scope);
     }
 }
 
@@ -362,7 +396,8 @@ public sealed record SetPriceCommand(
     DateOnly? ValidFrom,
     DateOnly? ValidTo,
     decimal? MinPrice,
-    decimal? DiscountPctMax);
+    decimal? DiscountPctMax,
+    LocationScope? Scope = null);
 
 /// <summary>
 /// Fija el precio de un cobrable en un tarifario. <b>Reemplaza</b> al que hubiera.
@@ -378,8 +413,9 @@ public sealed class SetPriceHandler(IBillingCatalogRepository repo, IClinicClock
 {
     public async Task<PriceListItemDto> HandleAsync(SetPriceCommand cmd, CancellationToken ct = default)
     {
-        _ = await repo.GetPriceListAsync(cmd.OrganizationId, cmd.PriceListId, ct)
+        var lista = await repo.GetPriceListAsync(cmd.OrganizationId, cmd.PriceListId, ct)
             ?? throw new ArgumentException("El tarifario no existe.", nameof(cmd));
+        PriceListMapper.EnsureEditable(lista, cmd.Scope);
 
         var item = await repo.GetItemAsync(cmd.OrganizationId, cmd.BillableItemId, ct)
             ?? throw new ArgumentException("El cobrable no existe.", nameof(cmd));
@@ -426,12 +462,13 @@ public sealed class RemovePriceHandler(IBillingCatalogRepository repo, IClinicCl
 {
     /// <returns>False si la lista no existe o el cobrable no tenía precio vigente ni futuro en ella.</returns>
     public async Task<bool> HandleAsync(
-        Guid orgId, Guid priceListId, Guid billableItemId, CancellationToken ct = default)
+        Guid orgId, Guid priceListId, Guid billableItemId, LocationScope? scope = null, CancellationToken ct = default)
     {
-        if (await repo.GetPriceListAsync(orgId, priceListId, ct) is null)
+        if (await repo.GetPriceListAsync(orgId, priceListId, ct) is not { } lista)
         {
             return false;
         }
+        PriceListMapper.EnsureEditable(lista, scope);
         var today = clock.Today();
         var cambio = false;
         foreach (var precio in await repo.ListPricesForItemForUpdateAsync(orgId, priceListId, billableItemId, ct))
@@ -451,7 +488,8 @@ public sealed record UpdatePriceListCommand(
     Guid PriceListId,
     string Name,
     int Priority,
-    DateOnly? ValidTo);
+    DateOnly? ValidTo,
+    LocationScope? Scope = null);
 
 /// <summary>Corrige nombre, prioridad y fin de vigencia de un tarifario (ver <see cref="PriceList.Update"/>).</summary>
 public sealed class UpdatePriceListHandler(
@@ -464,11 +502,12 @@ public sealed class UpdatePriceListHandler(
         {
             return null;
         }
+        PriceListMapper.EnsureEditable(lista, cmd.Scope);
         lista.Update(cmd.Name, cmd.Priority, cmd.ValidTo);
         await repo.SavePriceChangesAsync(null, ct);
 
         var sedes = (await locations.ListAsync(cmd.OrganizationId, activeOnly: false, ct)).ToDictionary(s => s.Id, s => s.Name);
-        return PriceListMapper.ToDto(lista, clock.Today(), sedes);
+        return PriceListMapper.ToDto(lista, clock.Today(), sedes, cmd.Scope);
     }
 }
 
@@ -496,7 +535,8 @@ public sealed class GetPriceListEditorHandler(
     /// <summary>Tope de cobrables. Muy por encima de una clínica real; existe para no traer sin fin.</summary>
     private const int MaxItems = 5000;
 
-    public async Task<PriceListEditorDto?> HandleAsync(Guid orgId, Guid priceListId, CancellationToken ct = default)
+    public async Task<PriceListEditorDto?> HandleAsync(
+        Guid orgId, Guid priceListId, LocationScope? editScope = null, CancellationToken ct = default)
     {
         var lista = await repo.GetPriceListAsync(orgId, priceListId, ct);
         if (lista is null)
@@ -522,6 +562,6 @@ public sealed class GetPriceListEditorHandler(
         }).ToList();
 
         var sedes = (await locations.ListAsync(orgId, activeOnly: false, ct)).ToDictionary(s => s.Id, s => s.Name);
-        return new PriceListEditorDto(PriceListMapper.ToDto(lista, today, sedes), filas);
+        return new PriceListEditorDto(PriceListMapper.ToDto(lista, today, sedes, editScope), filas);
     }
 }

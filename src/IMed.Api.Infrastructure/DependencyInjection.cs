@@ -531,6 +531,7 @@ public static class DependencyInjection
         services.AddScoped<RemovePriceHandler>();
         services.AddScoped<UpdatePriceListHandler>();
         services.AddScoped<GetPriceListEditorHandler>();
+        services.AddScoped<IMed.Api.Application.Authorization.LocationScopeResolver>();
 
         // Cuentas y captura de cargos (FAC-4).
         services.AddScoped<OpenAccountHandler>();
