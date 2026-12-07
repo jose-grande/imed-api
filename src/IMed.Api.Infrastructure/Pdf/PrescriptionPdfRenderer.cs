@@ -278,15 +278,24 @@ public sealed class PrescriptionPdfRenderer : IPrescriptionPdfRenderer
 
     private static void RenderSignature(Section section, PrescriptionPdfModel model)
     {
-        var spacer = section.AddParagraph();
-        spacer.Format.SpaceBefore = Unit.FromCentimeter(2.2);
+        // Con la firma y sello cargados en el perfil, la imagen ocupa el espacio que se dejaba
+        // para firmar a mano. Sin ella, el espacio en blanco de siempre.
+        if (!PdfLogoRenderer.TryDrawSignature(
+                section, model.Practitioner.Signature, ParagraphAlignment.Right, Unit.FromCentimeter(1.0)))
+        {
+            var spacer = section.AddParagraph();
+            spacer.Format.SpaceBefore = Unit.FromCentimeter(2.2);
+            spacer.Format.KeepWithNext = true;
+        }
 
         var sigLine = section.AddParagraph();
         sigLine.Format.Alignment = ParagraphAlignment.Right;
+        sigLine.Format.KeepWithNext = true;
         sigLine.AddText("______________________________________");
 
         var sigName = section.AddParagraph();
         sigName.Format.Alignment = ParagraphAlignment.Right;
+        sigName.Format.KeepWithNext = !string.IsNullOrWhiteSpace(model.Practitioner.LicenseNumber);
         sigName.AddFormattedText(FormatPractitionerName(model.Practitioner), TextFormat.Bold);
 
         if (!string.IsNullOrWhiteSpace(model.Practitioner.LicenseNumber))

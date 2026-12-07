@@ -265,6 +265,7 @@ public static class DependencyInjection
         services.AddScoped<IBootstrapOrganizationPersistence, BootstrapOrganizationPersistence>();
         services.AddScoped<IOrganizationProfileRepository, OrganizationProfileRepository>();
         services.AddScoped<IOrganizationBrandingRepository, OrganizationBrandingRepository>();
+        services.AddScoped<IPractitionerSignatureRepository, PractitionerSignatureRepository>();
         services.AddScoped<IAppAuditLog, AppAuditLog>();
         services.AddScoped<IFormDefinitionRepository, FormDefinitionRepository>();
         services.AddScoped<ISpecialtyRepository, SpecialtyRepository>();
@@ -373,6 +374,7 @@ public static class DependencyInjection
         services.AddScoped<SetOrganizationLogoHandler>();
         services.AddScoped<GetOrganizationLogoHandler>();
         services.AddScoped<RemoveOrganizationLogoHandler>();
+        services.AddScoped<MySignatureHandler>();
         services.AddScoped<GetMyProfileHandler>();
 
         // Forms

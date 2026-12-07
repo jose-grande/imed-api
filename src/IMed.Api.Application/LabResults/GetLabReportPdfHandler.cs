@@ -2,6 +2,7 @@ using System.Globalization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Application.LabReception;
 using IMed.Api.Application.Organizations;
+using IMed.Api.Application.Practitioners;
 using IMed.Api.Application.Profile;
 using IMed.Api.Domain.Catalogs.Lab;
 
@@ -38,6 +39,7 @@ public sealed class GetLabReportPdfHandler(
     ILabOperationsRepository ops,
     IOrganizationProfileRepository orgRepo,
     IOrganizationBrandingRepository branding,
+    IPractitionerSignatureRepository signatures,
     ILabReportPdfRenderer renderer,
     IClinicClock clock,
     TimeProvider timeProvider)
@@ -109,7 +111,7 @@ public sealed class GetLabReportPdfHandler(
                 continue;
             }
             released.Add(new ReleasedOrder(order, report, intake.ReceivedAt, intake.ValidatedAt,
-                await ResolvePractitionerAsync(intake.ValidatedByPractitionerFhirId, partition, ct)));
+                await ResolvePractitionerAsync(intake.ValidatedByPractitionerFhirId, partition, ct, firmaDe: orgId)));
         }
 
         if (released.Count == 0)
@@ -281,8 +283,12 @@ public sealed class GetLabReportPdfHandler(
         _ => string.Empty,
     };
 
+    /// <param name="firmaDe">
+    /// Organización de la que se trae la firma y sello del profesional. Solo para quien validó:
+    /// el médico que solicitó no firma el informe.
+    /// </param>
     private async Task<PdfPractitionerInfo?> ResolvePractitionerAsync(
-        string? practitionerFhirId, string partition, CancellationToken ct)
+        string? practitionerFhirId, string partition, CancellationToken ct, Guid? firmaDe = null)
     {
         if (string.IsNullOrWhiteSpace(practitionerFhirId))
         {
@@ -298,7 +304,10 @@ public sealed class GetLabReportPdfHandler(
             DisplayName: string.IsNullOrWhiteSpace(name) ? "Profesional" : name,
             Prefix: p.Prefix,
             LicenseNumber: p.LicenseNumber,
-            Specialty: null);
+            Specialty: null,
+            Signature: firmaDe is { } org
+                ? (await signatures.GetAsync(org, practitionerFhirId!, ct))?.ToPdfImage(org, practitionerFhirId!)
+                : null);
     }
 
     private static string FormatPractitioner(PdfPractitionerInfo p) =>

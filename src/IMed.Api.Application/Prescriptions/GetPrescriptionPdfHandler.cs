@@ -5,6 +5,7 @@ using IMed.Api.Application.Organizations;
 using IMed.Api.Application.Patients;
 using IMed.Api.Application.Profile;
 using Microsoft.Extensions.Logging;
+using IMed.Api.Application.Practitioners;
 
 namespace IMed.Api.Application.Prescriptions;
 
@@ -40,6 +41,7 @@ public sealed class GetPrescriptionPdfHandler(
     IOrganizationProfileRepository orgRepo,
     IOrganizationBrandingRepository branding,
     IUserPractitionerAssignmentRepository assignmentRepo,
+    IPractitionerSignatureRepository signatures,
     ISpecialtyRepository specialtyRepo,
     IPrescriptionPdfRenderer renderer,
     ILocationRepository locations,
@@ -241,7 +243,12 @@ public sealed class GetPrescriptionPdfHandler(
             DisplayName: string.IsNullOrWhiteSpace(practName) ? "Médico responsable" : practName,
             Prefix: practitionerSnapshot?.Prefix,
             LicenseNumber: practitionerSnapshot?.LicenseNumber,
-            Specialty: specialtyDisplay);
+            Specialty: specialtyDisplay,
+            // La firma y sello que el médico que emitió la receta cargó en su perfil.
+            Signature: string.IsNullOrWhiteSpace(med.RequesterPractitionerId)
+                ? null
+                : (await signatures.GetAsync(organizationId, med.RequesterPractitionerId, cancellationToken))
+                    ?.ToPdfImage(organizationId, med.RequesterPractitionerId));
 
         // Hora de la clínica, no del servidor; la edad, a la fecha de la receta.
         var issuedAt = clock.ToClinicTime(med.AuthoredOn ?? DateTimeOffset.UtcNow);

@@ -107,6 +107,70 @@ internal static class PdfLogoRenderer
         }
     }
 
+    /// <summary>Caja de la firma y sello: cabe sobre la línea de firma sin empujar la página.</summary>
+    public static readonly Unit SignatureMaxWidth = Unit.FromCentimeter(5.0);
+
+    /// <inheritdoc cref="SignatureMaxWidth"/>
+    public static readonly Unit SignatureMaxHeight = Unit.FromCentimeter(2.2);
+
+    /// <summary>
+    /// Dibuja la firma y sello de un profesional justo encima de su línea de firma. El párrafo
+    /// queda pegado al siguiente (<c>KeepWithNext</c>): una firma sola al pie de una página y su
+    /// nombre en la otra no firma nada.
+    /// </summary>
+    /// <returns><c>false</c> si no hay imagen o no se pudo decodificar: la línea queda para firmar a mano.</returns>
+    public static bool TryDrawSignature(Section section, PdfLogo? signature, ParagraphAlignment alignment, Unit spaceBefore)
+    {
+        ArgumentNullException.ThrowIfNull(section);
+        if (signature is null || signature.Bytes.Length == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var source = ImageSource.FromBinary(signature.CacheKey, () => signature.Bytes);
+            // Se decodifica antes de agregar el párrafo: si falla, no queda un renglón vacío.
+            _ = source.Width;
+            var paragraph = section.AddParagraph();
+            paragraph.Format.Alignment = alignment;
+            paragraph.Format.SpaceBefore = spaceBefore;
+            paragraph.Format.SpaceAfter = 0;
+            paragraph.Format.KeepWithNext = true;
+            Fit(paragraph.AddImage(source), source, SignatureMaxWidth, SignatureMaxHeight);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>La firma dentro de una celda (el bloque de firmas del informe), centrada.</summary>
+    public static bool TryDrawSignature(Cell cell, PdfLogo? signature, Unit? maxHeight = null)
+    {
+        ArgumentNullException.ThrowIfNull(cell);
+        if (signature is null || signature.Bytes.Length == 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var source = ImageSource.FromBinary(signature.CacheKey, () => signature.Bytes);
+            _ = source.Width;
+            var paragraph = cell.AddParagraph();
+            paragraph.Format.Alignment = ParagraphAlignment.Center;
+            paragraph.Format.SpaceAfter = 0;
+            Fit(paragraph.AddImage(source), source, SignatureMaxWidth, maxHeight ?? SignatureMaxHeight);
+            return true;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// Fija una sola dimensión —la que se pasa primero de su límite— y deja que MigraDoc
     /// derive la otra con <c>LockAspectRatio</c>.

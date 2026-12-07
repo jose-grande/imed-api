@@ -30,6 +30,7 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
 {
     public DbSet<OrganizationSubscription> OrganizationSubscriptions => Set<OrganizationSubscription>();
     public DbSet<OrganizationBranding> OrganizationBranding => Set<OrganizationBranding>();
+    public DbSet<PractitionerSignature> PractitionerSignatures => Set<PractitionerSignature>();
     public DbSet<UserTierAssignment> UserTierAssignments => Set<UserTierAssignment>();
     public DbSet<OutboxEvent> OutboxEvents => Set<OutboxEvent>();
     public DbSet<AppAuditLogEntry> AppAuditLog => Set<AppAuditLogEntry>();
@@ -130,6 +131,7 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
         ConfigureCash(modelBuilder);
         ConfigureOrganizationSubscription(modelBuilder);
         ConfigureOrganizationBranding(modelBuilder);
+        ConfigurePractitionerSignature(modelBuilder);
         ConfigureEncounterHistoryDraft(modelBuilder);
         ConfigureUserTierAssignment(modelBuilder);
         ConfigureOutboxEvent(modelBuilder);
@@ -225,6 +227,23 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
             // organización y esta tabla se escribe desde una pantalla, en otro momento. Una FK
             // acoplaría la carga del logo al orden de creación sin ganar nada — la clave ya es
             // el OrganizationId que viene del token.
+        });
+    }
+
+    private static void ConfigurePractitionerSignature(ModelBuilder b)
+    {
+        b.Entity<PractitionerSignature>(e =>
+        {
+            e.ToTable("practitioner_signatures");
+            e.HasKey(x => new { x.OrganizationId, x.PractitionerFhirId });
+            e.Property(x => x.PractitionerFhirId).HasMaxLength(64);
+            // `bytea` sin tope en la columna: el tope lo pone el dominio con un mensaje legible.
+            e.Property(x => x.ImageBytes).HasColumnType("bytea").IsRequired();
+            e.Property(x => x.ContentType).HasMaxLength(64).IsRequired();
+            e.Property(x => x.FileName).HasMaxLength(255);
+            e.Property(x => x.KeycloakUserId).IsRequired();
+            e.Property(x => x.CreatedAt).IsRequired();
+            e.Property(x => x.UpdatedAt).IsRequired();
         });
     }
 

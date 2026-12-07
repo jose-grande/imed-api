@@ -49,16 +49,51 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
             PrintedAt = _clock.ToClinicTime(model.PrintedAt == default ? DateTimeOffset.UtcNow : model.PrintedAt),
         };
 
-        var document = BuildDocument(model);
-        var pdfRenderer = new PdfDocumentRenderer(unicode: true) { Document = document };
-        pdfRenderer.RenderDocument();
+        // Pedido del cliente: el informe en una sola página siempre que se pueda. Primero se arma
+        // con la densidad normal; si se pasa de una página, se rearma compacto (letra y renglones
+        // más chicos). Si ni así cabe, sale compacto en las páginas que hagan falta: nunca se
+        // achica más allá de lo legible ni se omite un resultado.
+        var pdf = RenderWith(model, Density.Normal);
+        if (pdf.PageCount > 1)
+        {
+            pdf = RenderWith(model, Density.Compact);
+        }
 
         using var ms = new MemoryStream();
-        pdfRenderer.PdfDocument.Save(ms, closeStream: false);
+        pdf.Save(ms, closeStream: false);
         return ms.ToArray();
     }
 
-    private static Document BuildDocument(LabReportPdfModel model)
+    private static PdfSharpCore.Pdf.PdfDocument RenderWith(LabReportPdfModel model, Density density)
+    {
+        var pdfRenderer = new PdfDocumentRenderer(unicode: true) { Document = BuildDocument(model, density) };
+        pdfRenderer.RenderDocument();
+        return pdfRenderer.PdfDocument;
+    }
+
+    /// <summary>
+    /// Cuánto aire lleva el informe. <see cref="Normal"/> es el de siempre, algo más apretado en
+    /// los renglones; <see cref="Compact"/> solo se usa cuando el normal no cabe en una página.
+    /// </summary>
+    private sealed record Density(
+        double FontSize,
+        double RowPadding,
+        double AreaSpaceBefore,
+        double GroupSpaceBefore,
+        double SubsectionSpaceBefore,
+        double TopMargin,
+        double BottomMargin,
+        double OrgTitleSize,
+        double SectionSpaceBefore,
+        double SignatureGap,
+        double SignatureImageRow,
+        double SignatureBlankRow)
+    {
+        public static readonly Density Normal = new(9.5, 1.2, 10, 6, 4, 1.5, 1.8, 14, 10, 0.6, 2.3, 1.3);
+        public static readonly Density Compact = new(8, 0.3, 5, 3, 2, 1.0, 1.3, 12, 4, 0.2, 1.8, 1.0);
+    }
+
+    private static Document BuildDocument(LabReportPdfModel model, Density density)
     {
         var doc = new Document
         {
@@ -70,35 +105,36 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
             },
         };
 
-        DefineStyles(doc);
+        DefineStyles(doc, density);
 
         var section = doc.AddSection();
         section.PageSetup.PageFormat = PageFormat.A4;
-        section.PageSetup.TopMargin = Unit.FromCentimeter(1.6);
-        section.PageSetup.BottomMargin = Unit.FromCentimeter(2.0);
+        section.PageSetup.TopMargin = Unit.FromCentimeter(density.TopMargin);
+        section.PageSetup.BottomMargin = Unit.FromCentimeter(density.BottomMargin);
+        section.PageSetup.FooterDistance = Unit.FromCentimeter(0.6);
         section.PageSetup.LeftMargin = Unit.FromCentimeter(1.8);
         section.PageSetup.RightMargin = Unit.FromCentimeter(1.8);
 
         RenderPageFooter(section, model);
         RenderHeader(section, model);
-        RenderPatientBlock(section, model);
-        RenderResults(section, model);
+        RenderPatientBlock(section, model, density);
+        RenderResults(section, model, density);
         RenderPending(section, model);
-        RenderSignature(section, model);
+        RenderSignature(section, model, density);
 
         return doc;
     }
 
-    private static void DefineStyles(Document doc)
+    private static void DefineStyles(Document doc, Density density)
     {
         var normal = doc.Styles["Normal"]!;
         normal.Font.Name = "Arial";
-        normal.Font.Size = 9.5;
+        normal.Font.Size = density.FontSize;
         normal.Font.Color = Ink;
         normal.ParagraphFormat.SpaceAfter = Unit.FromPoint(2);
 
         var org = doc.Styles.AddStyle("OrgTitle", "Normal");
-        org.Font.Size = 14;
+        org.Font.Size = density.OrgTitleSize;
         org.Font.Bold = true;
         org.ParagraphFormat.SpaceAfter = Unit.FromPoint(0);
 
@@ -115,21 +151,21 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
         sect.Font.Size = 9.5;
         sect.Font.Bold = true;
         sect.Font.Color = new Color(60, 60, 60);
-        sect.ParagraphFormat.SpaceBefore = Unit.FromPoint(10);
-        sect.ParagraphFormat.SpaceAfter = Unit.FromPoint(3);
+        sect.ParagraphFormat.SpaceBefore = Unit.FromPoint(density.SectionSpaceBefore);
+        sect.ParagraphFormat.SpaceAfter = Unit.FromPoint(2);
 
         var group = doc.Styles.AddStyle("GroupTitle", "Normal");
         group.Font.Size = 10;
         group.Font.Bold = true;
-        group.ParagraphFormat.SpaceBefore = Unit.FromPoint(8);
+        group.ParagraphFormat.SpaceBefore = Unit.FromPoint(density.GroupSpaceBefore);
         group.ParagraphFormat.SpaceAfter = Unit.FromPoint(2);
         group.ParagraphFormat.KeepWithNext = true;
 
         var area = doc.Styles.AddStyle("AreaTitle", "Normal");
         area.Font.Size = 11;
         area.Font.Bold = true;
-        area.ParagraphFormat.SpaceBefore = Unit.FromPoint(12);
-        area.ParagraphFormat.SpaceAfter = Unit.FromPoint(4);
+        area.ParagraphFormat.SpaceBefore = Unit.FromPoint(density.AreaSpaceBefore);
+        area.ParagraphFormat.SpaceAfter = Unit.FromPoint(3);
         area.ParagraphFormat.Shading.Color = HeaderBg;
         area.ParagraphFormat.Alignment = ParagraphAlignment.Center;
         area.ParagraphFormat.KeepWithNext = true;
@@ -138,8 +174,8 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
         subsection.Font.Size = 9.5;
         subsection.Font.Bold = true;
         subsection.Font.Underline = Underline.Single;
-        subsection.ParagraphFormat.SpaceBefore = Unit.FromPoint(6);
-        subsection.ParagraphFormat.SpaceAfter = Unit.FromPoint(2);
+        subsection.ParagraphFormat.SpaceBefore = Unit.FromPoint(density.SubsectionSpaceBefore);
+        subsection.ParagraphFormat.SpaceAfter = Unit.FromPoint(1);
         subsection.ParagraphFormat.KeepWithNext = true;
 
         var footer = doc.Styles["Footer"]!;
@@ -191,14 +227,18 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
         }
 
         var rule = section.AddParagraph();
-        rule.Format.SpaceBefore = Unit.FromPoint(6);
+        rule.Format.SpaceBefore = Unit.FromPoint(4);
         rule.Format.Borders.Bottom.Width = 0.75;
         rule.Format.Borders.Bottom.Color = Rule;
     }
 
-    private static void RenderPatientBlock(Section section, LabReportPdfModel model)
+    private static void RenderPatientBlock(Section section, LabReportPdfModel model, Density density)
     {
-        AddStyled(section, "PACIENTE", "SectionTitle");
+        // En el compacto el rótulo sobra: el nombre en negrita bajo el encabezado ya dice quién es.
+        if (density == Density.Normal)
+        {
+            AddStyled(section, "PACIENTE", "SectionTitle");
+        }
 
         var table = section.AddTable();
         table.Borders.Width = 0;
@@ -244,8 +284,12 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
         }
     }
 
-    private static void RenderResults(Section section, LabReportPdfModel model)
+    private static void RenderResults(Section section, LabReportPdfModel model, Density density)
     {
+        // En el compacto, si un solo profesional validó todo, su firma al pie ya lo dice: repetir
+        // "Resultados validados por" en cada panel solo gasta renglones.
+        var validadorUnicoAlPie = density == Density.Compact && (model.Validators?.Count ?? 0) == 1;
+
         foreach (var area in model.Areas)
         {
             AddStyled(section, area.Title.ToUpper(CultureInfo.CurrentCulture), "AreaTitle");
@@ -255,26 +299,19 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
                 if (!string.IsNullOrWhiteSpace(block.Title))
                 {
                     AddStyled(section, block.Title!.ToUpper(CultureInfo.CurrentCulture), "GroupTitle");
-                    if (!string.IsNullOrWhiteSpace(block.ValidatedBy))
+                    if (!string.IsNullOrWhiteSpace(block.ValidatedBy) && !validadorUnicoAlPie)
                     {
                         var by = AddStyled(section, $"Resultados validados por: {block.ValidatedBy}", "Subtle");
                         by.Format.KeepWithNext = true;
                     }
                 }
 
-                foreach (var sub in block.Subsections)
-                {
-                    if (!string.IsNullOrWhiteSpace(sub.Title))
-                    {
-                        AddStyled(section, sub.Title!, "SubsectionTitle");
-                    }
-                    RenderLines(section, sub.Lines);
-                }
+                RenderBlockTable(section, block.Subsections, density);
 
                 if (!string.IsNullOrWhiteSpace(block.Conclusion))
                 {
                     var c = section.AddParagraph();
-                    c.Format.SpaceBefore = Unit.FromPoint(4);
+                    c.Format.SpaceBefore = Unit.FromPoint(3);
                     c.AddFormattedText("Comentario: ", TextFormat.Bold);
                     c.AddText(block.Conclusion!);
                 }
@@ -285,14 +322,22 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
         var legend = section.AddParagraph(
             "* / ** Valor fuera del intervalo de referencia.   (C) Resultado corregido.");
         legend.Style = "Subtle";
-        legend.Format.SpaceBefore = Unit.FromPoint(8);
+        legend.Format.SpaceBefore = Unit.FromPoint(6);
     }
 
-    private static void RenderLines(Section section, IReadOnlyList<PdfReportLine> lines)
+    /// <summary>
+    /// Una sola tabla por panel: el encabezado de columnas va una vez (y se repite solo si la
+    /// tabla cruza de página) y cada subárea es un renglón título dentro de la misma tabla.
+    /// Antes cada subárea abría su propia tabla con su propio encabezado; en un examen de orina
+    /// eso eran tres encabezados repetidos.
+    /// </summary>
+    private static void RenderBlockTable(Section section, IReadOnlyList<PdfReportSubsection> subsections, Density density)
     {
         var table = section.AddTable();
         table.Borders.Width = 0;
         table.Rows.LeftIndent = 0;
+        table.Format.SpaceAfter = 0;
+        table.Format.SpaceBefore = 0;
         table.AddColumn(Unit.FromCentimeter(7.4));   // Descripción
         table.AddColumn(Unit.FromCentimeter(3.8));   // Resultado
         table.AddColumn(Unit.FromCentimeter(2.6));   // Unidad
@@ -301,31 +346,46 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
         var head = table.AddRow();
         head.HeadingFormat = true;
         head.Format.Font.Bold = true;
-        head.Format.Font.Size = 8;
+        head.Format.Font.Size = density.FontSize - 1.5;
         head.Format.Font.Color = Muted;
+        head.BottomPadding = Unit.FromPoint(density.RowPadding);
         head.Cells[0].AddParagraph("Descripción");
         head.Cells[1].AddParagraph("Resultado");
         head.Cells[2].AddParagraph("Unidad");
         head.Cells[3].AddParagraph("Referencia");
 
-        foreach (var line in lines)
+        foreach (var sub in subsections)
         {
-            var row = table.AddRow();
-            row.TopPadding = Unit.FromPoint(1.5);
-            row.BottomPadding = Unit.FromPoint(1.5);
-            row.Borders.Bottom.Width = 0.5;
-            row.Borders.Bottom.Color = Rule;
-
-            var nameCell = row.Cells[0].AddParagraph(line.Name);
-            if (line.IsCorrected)
+            if (!string.IsNullOrWhiteSpace(sub.Title))
             {
-                nameCell.AddText("  (C)");
+                var title = table.AddRow();
+                title.KeepWith = 1;   // el título no queda solo al pie de una página
+                title.TopPadding = Unit.FromPoint(density.SubsectionSpaceBefore);
+                title.Cells[0].MergeRight = 3;
+                var t = title.Cells[0].AddParagraph(sub.Title!);
+                t.Format.Font.Bold = true;
+                t.Format.Font.Underline = Underline.Single;
             }
 
-            // Mismo color y peso que el resto de la línea: la marca es solo el asterisco.
-            row.Cells[1].AddParagraph(string.IsNullOrEmpty(line.Mark) ? line.Value : $"{line.Value} {line.Mark}");
-            row.Cells[2].AddParagraph(line.Unit ?? "");
-            row.Cells[3].AddParagraph(line.ReferenceRange ?? "");
+            foreach (var line in sub.Lines)
+            {
+                var row = table.AddRow();
+                row.TopPadding = Unit.FromPoint(density.RowPadding);
+                row.BottomPadding = Unit.FromPoint(density.RowPadding);
+                row.Borders.Bottom.Width = 0.5;
+                row.Borders.Bottom.Color = Rule;
+
+                var nameCell = row.Cells[0].AddParagraph(line.Name);
+                if (line.IsCorrected)
+                {
+                    nameCell.AddText("  (C)");
+                }
+
+                // Mismo color y peso que el resto de la línea: la marca es solo el asterisco.
+                row.Cells[1].AddParagraph(string.IsNullOrEmpty(line.Mark) ? line.Value : $"{line.Value} {line.Mark}");
+                row.Cells[2].AddParagraph(line.Unit ?? "");
+                row.Cells[3].AddParagraph(line.ReferenceRange ?? "");
+            }
         }
     }
 
@@ -346,7 +406,7 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
         p.Format.Borders.Distance = Unit.FromPoint(4);
     }
 
-    private static void RenderSignature(Section section, LabReportPdfModel model)
+    private static void RenderSignature(Section section, LabReportPdfModel model, Density density)
     {
         var validators = model.Validators ?? [];
         if (validators.Count == 0)
@@ -360,28 +420,72 @@ public sealed class LabReportPdfRenderer : ILabReportPdfRenderer
             return;
         }
 
-        foreach (var v in validators)
-        {
-            var line = section.AddParagraph();
-            line.Format.Alignment = ParagraphAlignment.Center;
-            line.Format.Borders.Top.Width = 0.75;
-            line.Format.Borders.Top.Color = Rule;
-            line.Format.SpaceBefore = Unit.FromCentimeter(1.6);
-            line.Format.LeftIndent = Unit.FromCentimeter(5.0);
-            line.Format.RightIndent = Unit.FromCentimeter(5.0);
-            line.Format.KeepWithNext = true;
-            line.AddFormattedText(FormatPractitioner(v), TextFormat.Bold);
+        // Las firmas van lado a lado, hasta tres por fila: apiladas, cada una se comía 2 cm de
+        // alto y empujaba el informe a una segunda página. Cada columna lleva la imagen de firma
+        // y sello que el profesional cargó en su perfil o, si no hay, el espacio para firmar.
+        const int porFila = 3;
+        // Hasta 7 cm por firma: con un solo validador, una línea de página entera no se lee como firma.
+        var ancho = Math.Min(7.0, 17.4 / Math.Min(porFila, validators.Count));
+        var conImagen = validators.Any(v => v.Signature is not null);
 
-            if (!string.IsNullOrWhiteSpace(v.LicenseNumber))
+        var aire = section.AddParagraph();
+        aire.Format.SpaceBefore = Unit.FromCentimeter(density.SignatureGap);
+        aire.Format.KeepWithNext = true;
+
+        var table = section.AddTable();
+        table.Borders.Width = 0;
+        table.Format.Alignment = ParagraphAlignment.Center;
+        table.Rows.Alignment = RowAlignment.Center;
+        for (var i = 0; i < Math.Min(porFila, validators.Count); i++)
+        {
+            table.AddColumn(Unit.FromCentimeter(ancho));
+        }
+
+        for (var desde = 0; desde < validators.Count; desde += porFila)
+        {
+            var grupo = validators.Skip(desde).Take(porFila).ToList();
+
+            // Fila de la imagen: alto fijo para que las líneas de firma queden alineadas.
+            var imagenes = table.AddRow();
+            imagenes.Height = Unit.FromCentimeter(conImagen ? density.SignatureImageRow : density.SignatureBlankRow);
+            imagenes.HeightRule = RowHeightRule.Exactly;
+            imagenes.VerticalAlignment = VerticalAlignment.Bottom;
+            imagenes.KeepWith = 1;
+
+            var datos = table.AddRow();
+            datos.TopPadding = Unit.FromPoint(2);
+
+            for (var i = 0; i < grupo.Count; i++)
             {
-                var lic = section.AddParagraph($"Colegiación {v.LicenseNumber}");
-                lic.Style = "Subtle";
-                lic.Format.Alignment = ParagraphAlignment.Center;
-                lic.Format.KeepWithNext = true;
+                var v = grupo[i];
+                PdfLogoRenderer.TryDrawSignature(imagenes.Cells[i], v.Signature, Unit.FromCentimeter(density.SignatureImageRow - 0.1));
+
+                var cell = datos.Cells[i];
+                var name = cell.AddParagraph();
+                name.Format.Alignment = ParagraphAlignment.Center;
+                // La línea es el borde del párrafo y no de la celda: respeta la sangría, así dos
+                // firmas vecinas no quedan unidas en una sola raya.
+                name.Format.Borders.Top.Width = 0.75;
+                name.Format.Borders.Top.Color = Ink;
+                name.Format.Borders.DistanceFromTop = Unit.FromPoint(2);
+                name.AddFormattedText(FormatPractitioner(v), TextFormat.Bold);
+                // Colegiación y función en un solo renglón: cada renglón de más en el pie es el
+                // que manda la firma sola a una segunda página.
+                var detalle = string.IsNullOrWhiteSpace(v.LicenseNumber)
+                    ? "Validó y liberó resultados"
+                    : $"Colegiación {v.LicenseNumber} · Validó y liberó resultados";
+                AddStyled(cell, detalle, "Subtle").Format.Alignment = ParagraphAlignment.Center;
             }
-            var role = section.AddParagraph("Validó y liberó resultados");
-            role.Style = "Subtle";
-            role.Format.Alignment = ParagraphAlignment.Center;
+        }
+        // Margen entre las columnas: la línea de cada firma no toca la de al lado.
+        foreach (Row row in table.Rows)
+        {
+            for (var i = 0; i < table.Columns.Count; i++)
+            {
+                row.Cells[i].Format.LeftIndent = Unit.FromCentimeter(0.4);
+                row.Cells[i].Format.RightIndent = Unit.FromCentimeter(0.4);
+                row.Cells[i].Format.Alignment = ParagraphAlignment.Center;
+            }
         }
     }
 

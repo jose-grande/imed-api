@@ -59,11 +59,16 @@ public sealed record PdfOrgInfo(string Name, string? TaxId, PdfLogo? Logo = null
 /// </param>
 public sealed record PdfLogo(byte[] Bytes, string ContentType, string CacheKey);
 
+/// <param name="Signature">
+/// Imagen de firma y sello que cargó el profesional en su perfil. Se imprime sobre su línea de
+/// firma (receta, informe de laboratorio). Null = la línea queda para firmar a mano.
+/// </param>
 public sealed record PdfPractitionerInfo(
     string DisplayName,
     string? Prefix,
     string? LicenseNumber,
-    string? Specialty);
+    string? Specialty,
+    PdfLogo? Signature = null);
 
 /// <param name="Age">Edad legible a la fecha del documento ("35 años", "8 meses"). Null si no se sabe.</param>
 public sealed record PdfPatientInfo(
