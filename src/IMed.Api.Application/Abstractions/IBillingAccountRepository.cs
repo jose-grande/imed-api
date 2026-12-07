@@ -30,6 +30,13 @@ public interface IBillingAccountRepository
     /// </summary>
     Task<bool> TryAddAccountAsync(BillingAccount account, CancellationToken ct = default);
 
+    /// <summary>
+    /// La cuenta corriente abierta de una parte, si tiene. Si por datos viejos hubiera varias,
+    /// la más antigua: es la que el paciente ya venía usando.
+    /// </summary>
+    Task<BillingAccount?> FindOpenRunningAccountAsync(
+        Guid organizationId, Guid partyId, CancellationToken ct = default);
+
     /// <summary>La cuenta abierta por un acto de origen, en cualquier estado.</summary>
     Task<BillingAccount?> FindByOriginAsync(
         Guid organizationId, BillingAccountOrigin origin, string originRef, CancellationToken ct = default);

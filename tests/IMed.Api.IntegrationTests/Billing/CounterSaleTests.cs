@@ -160,6 +160,48 @@ public sealed class CounterSaleTests(ImedApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task DosVentasDelMismoPaciente_usanLaMismaCuentaCorriente()
+    {
+        // Queja de un cliente: cada venta u orden de servicio abría otra cuenta corriente y el
+        // paciente terminaba con varias, repetido en la cola de la Caja.
+        var e = await ArrangeAsync();
+        var procedimiento = new CounterSaleProcedure(e.Curacion);
+
+        var primera = await ConAsync(h => h.CreateAsync(e.OrgId, e.UserId, new CounterSaleInput(
+            "pat-vta-3", "Ana López", null, [procedimiento])));
+        var segunda = await ConAsync(h => h.CreateAsync(e.OrgId, e.UserId, new CounterSaleInput(
+            "pat-vta-3", "Ana López", null, [procedimiento])));
+        var deOtro = await ConAsync(h => h.CreateAsync(e.OrgId, e.UserId, new CounterSaleInput(
+            "pat-vta-4", "Luis Mejía", null, [procedimiento])));
+
+        segunda.AccountId.Should().Be(primera.AccountId);
+        deOtro.AccountId.Should().NotBe(primera.AccountId, "cada paciente tiene la suya");
+    }
+
+    [Fact]
+    public async Task CerradaLaCuentaCorriente_laSiguienteVentaAbreOtra()
+    {
+        var e = await ArrangeAsync();
+        using var scope = fixture.Factory.Services.CreateScope();
+        var sp = scope.ServiceProvider;
+        var abrir = sp.GetRequiredService<OpenAccountHandler>();
+
+        var corriente = await abrir.HandleAsync(new OpenAccountCommand(e.OrgId, null, "pat-vta-5", "Rosa Díaz", null, "Running"));
+        (await abrir.HandleAsync(new OpenAccountCommand(e.OrgId, null, "pat-vta-5", "Rosa Díaz", null, "Running")))
+            .Id.Should().Be(corriente.Id, "\"Nueva cuenta → Corriente\" y la Orden de servicio usan la que ya tiene");
+        (await abrir.HandleAsync(new OpenAccountCommand(e.OrgId, null, "pat-vta-5", "Rosa Díaz", null, "Episode")))
+            .Id.Should().NotBe(corriente.Id, "una cuenta de episodio sigue siendo aparte");
+
+        using (var cierre = fixture.Factory.Services.CreateScope())
+        {
+            await cierre.ServiceProvider.GetRequiredService<CloseAccountHandler>().HandleAsync(e.OrgId, corriente.Id);
+        }
+        using var despues = fixture.Factory.Services.CreateScope();
+        (await despues.ServiceProvider.GetRequiredService<OpenAccountHandler>().HandleAsync(new OpenAccountCommand(e.OrgId, null, "pat-vta-5", "Rosa Díaz", null, "Running")))
+            .Id.Should().NotBe(corriente.Id, "una cuenta cerrada no recibe cargos nuevos");
+    }
+
+    [Fact]
     public async Task UnExamenComoProcedimiento_seRechaza_antesDeCrearLaOrden()
     {
         // Cargarlo como procedimiento lo cobraría sin que el laboratorio se entere.

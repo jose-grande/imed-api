@@ -167,6 +167,16 @@ public sealed class BillingAccountRepository(AppDbContext db) : IBillingAccountR
         }
     }
 
+    public Task<BillingAccount?> FindOpenRunningAccountAsync(
+        Guid organizationId, Guid partyId, CancellationToken ct = default) =>
+        db.BillingAccounts.AsNoTracking()
+            .Where(x => x.OrganizationId == organizationId
+                        && x.PartyId == partyId
+                        && x.Kind == BillingAccountKind.Running
+                        && x.Status == BillingAccountStatus.Open)
+            .OrderBy(x => x.OpenedAt)
+            .FirstOrDefaultAsync(ct);
+
     public Task<BillingAccount?> FindByOriginAsync(
         Guid organizationId, BillingAccountOrigin origin, string originRef, CancellationToken ct = default) =>
         db.BillingAccounts.AsNoTracking()

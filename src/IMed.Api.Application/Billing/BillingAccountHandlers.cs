@@ -224,6 +224,11 @@ public sealed record OpenAccountCommand(
 /// <summary>
 /// Abre una cuenta, o devuelve la que ya existe para ese encuentro.
 ///
+/// <para><b>Una cuenta corriente abierta por paciente.</b> Pedir una cuenta corriente (Orden de
+/// servicio, Nueva venta, "Nueva cuenta → Corriente") devuelve la que el paciente ya tiene abierta.
+/// Antes cada orden abría otra y el paciente terminaba con varias cuentas sin que nadie lo
+/// decidiera: aparecía repetido en la cola de la Caja y se le cobraba en varias rondas.</para>
+///
 /// <para><b>Es idempotente por encuentro</b> porque el cierre de una consulta puede reintentarse:
 /// sin esto, dos intentos dejan dos cuentas del mismo episodio y el estado de cuenta del paciente
 /// queda partido en dos sin que nada lo señale.</para>
@@ -248,12 +253,17 @@ public sealed class OpenAccountHandler(
 
         var partyId = cmd.PartyId ?? await ResolverParteAsync(cmd, ct);
         var parte = await parties.GetAsync(cmd.OrganizationId, partyId, ct);
+        var tipo = Enum.TryParse<BillingAccountKind>(cmd.Kind, ignoreCase: true, out var k)
+            ? k : BillingAccountKind.Episode;
+
+        if (tipo == BillingAccountKind.Running && string.IsNullOrWhiteSpace(cmd.EncounterFhirId)
+            && await accounts.FindOpenRunningAccountAsync(cmd.OrganizationId, partyId, ct) is { } corriente)
+        {
+            return GetAccountStatementHandler.ToDto(corriente, parte?.LegalName);
+        }
 
         var cuenta = BillingAccount.Open(
-            cmd.OrganizationId, partyId,
-            Enum.TryParse<BillingAccountKind>(cmd.Kind, ignoreCase: true, out var k)
-                ? k : BillingAccountKind.Episode,
-            cmd.PatientFhirId, cmd.EncounterFhirId);
+            cmd.OrganizationId, partyId, tipo, cmd.PatientFhirId, cmd.EncounterFhirId);
 
         await accounts.AddAccountAsync(cuenta, ct);
         return GetAccountStatementHandler.ToDto(cuenta, parte?.LegalName);
