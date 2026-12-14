@@ -8,6 +8,21 @@ namespace IMed.Api.Application.Abstractions;
 /// por rango de fecha: mezclarlas con las consultas del camino caliente esconde que estas pueden
 /// devolver miles de filas y necesitan sus propios índices.
 /// </summary>
+/// <summary>Un descuento dado, para el reporte de excepciones.</summary>
+/// <param name="DiscountName">Null en los anteriores al catálogo.</param>
+/// <param name="GroupId">Mismo valor en las líneas de un descuento a la factura.</param>
+public sealed record GrantedDiscountRow(
+    Guid Id,
+    Guid? GroupId,
+    DateTimeOffset AppliedAt,
+    string? DiscountName,
+    string ChargeDescription,
+    decimal Amount,
+    Guid? AppliedBy,
+    Guid? AuthorizedBy,
+    string? Reference,
+    string? Note);
+
 public interface IFiscalReportRepository
 {
     /// <summary>Documentos fiscales emitidos en un rango, anulados incluidos.</summary>
@@ -22,8 +37,11 @@ public interface IFiscalReportRepository
     Task<IReadOnlyList<BillingCharge>> ListManualChargesAsync(
         Guid organizationId, DateOnly since, DateOnly until, CancellationToken ct = default);
 
-    /// <summary>Cargos con descuento que alguien tuvo que autorizar.</summary>
-    Task<IReadOnlyList<BillingCharge>> ListAuthorizedDiscountsAsync(
+    /// <summary>
+    /// Descuentos en firme aplicados en el rango, sobre cargos no reversados, con la descripción
+    /// del cargo. Incluye los cargos con descuento anteriores al catálogo (sin <c>ChargeDiscount</c>).
+    /// </summary>
+    Task<IReadOnlyList<GrantedDiscountRow>> ListGrantedDiscountsAsync(
         Guid organizationId, DateOnly since, DateOnly until, CancellationToken ct = default);
 
     /// <summary>
@@ -33,4 +51,16 @@ public interface IFiscalReportRepository
     /// </summary>
     Task<IReadOnlyList<BillingCharge>> ListLivePrepaidConsultationsAsync(
         Guid organizationId, DateOnly since, DateOnly until, CancellationToken ct = default);
+
+    /// <summary>
+    /// Exámenes pagados cuya orden el laboratorio anuló y que todavía no tienen nota de crédito:
+    /// dinero cobrado por un servicio que no se va a dar. Anulados antes del fin del rango; no se
+    /// limita el inicio porque es un pendiente, no un hecho del pasado.
+    /// </summary>
+    Task<IReadOnlyList<PaidCancelledLabOrderRow>> ListPaidCancelledLabOrdersAsync(
+        Guid organizationId, DateOnly until, CancellationToken ct = default);
 }
+
+/// <summary>Un examen pagado cuya orden se anuló, pendiente de devolución.</summary>
+public sealed record PaidCancelledLabOrderRow(
+    Guid ChargeId, string Description, decimal Total, DateTimeOffset CancelledAt, Guid? CancelledBy, string? Reason);

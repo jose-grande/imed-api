@@ -58,13 +58,30 @@ public sealed class BillingCharge
     /// <summary>Descripción congelada: es lo que sale impreso en la línea de la factura.</summary>
     public string DescriptionSnapshot { get; private set; } = string.Empty;
 
+    /// <summary>
+    /// Piso congelado al capturar: el precio mínimo por unidad al que pueden dejar la línea los
+    /// descuentos. Sale del tarifario que ganó; null = sin piso. Se congela por lo mismo que el
+    /// precio: cambiar el tarifario después no puede cambiar las reglas de un cargo ya hecho.
+    /// </summary>
+    public decimal? MinUnitPrice { get; private set; }
+
+    /// <summary>
+    /// Suma de los descuentos en firme de la línea (<c>ChargeDiscount</c> aplicados). Es un
+    /// acumulado: el detalle —qué descuento, quién, con qué referencia— vive en cada descuento.
+    /// </summary>
     public decimal DiscountAmount { get; private set; }
 
     /// <summary>
-    /// Quién autorizó el descuento, cuando pasó el tope de quien lo pidió. Null significa que el
-    /// descuento estaba dentro del tope, no que nadie lo autorizó.
+    /// Quién autorizó el último descuento que pedía autorización. Null si ninguno la pedía. El
+    /// detalle por descuento está en <c>ChargeDiscount</c>.
     /// </summary>
     public Guid? DiscountAuthorizedBy { get; private set; }
+
+    /// <summary>
+    /// Hay un descuento esperando que un supervisor lo autorice. Mientras tanto la línea no se
+    /// factura: el cajero no sabe todavía cuánto cobrar.
+    /// </summary>
+    public bool DiscountPending { get; private set; }
 
     public BillableComponent Component { get; private set; }
     public DateTimeOffset PerformedAt { get; private set; }
@@ -115,7 +132,8 @@ public sealed class BillingCharge
         string? reason = null,
         TimeProvider? timeProvider = null,
         Guid? locationId = null,
-        bool pricePending = false)
+        bool pricePending = false,
+        decimal? minUnitPrice = null)
     {
         if (locationId is not { } sede || sede == Guid.Empty)
         {
@@ -184,6 +202,7 @@ public sealed class BillingCharge
             PricePending = pricePending,
             TaxCodeId = taxCodeId,
             TaxRate = taxRate,
+            MinUnitPrice = minUnitPrice,
             DiscountAmount = discountAmount,
             DiscountAuthorizedBy = discountAuthorizedBy,
             Component = component,
@@ -198,6 +217,50 @@ public sealed class BillingCharge
             CreatedAt = now,
             UpdatedAt = now,
         };
+    }
+
+    /// <summary>Importe bruto de la línea: cantidad por precio, antes de descuentos.</summary>
+    public decimal GrossAmount => Math.Round(Quantity * UnitPrice, 2, MidpointRounding.AwayFromZero);
+
+    /// <summary>
+    /// Lo mínimo que puede quedar la línea después de descontar: el piso por la cantidad, o cero.
+    /// </summary>
+    public decimal FloorAmount =>
+        MinUnitPrice is { } piso ? Math.Round(piso * Quantity, 2, MidpointRounding.AwayFromZero) : 0m;
+
+    /// <summary>
+    /// Vuelve a fijar los descuentos de la línea a partir de los <c>ChargeDiscount</c> vivos. Lo
+    /// llama quien aplica, quita, autoriza o rechaza un descuento, en la misma transacción.
+    /// </summary>
+    /// <param name="appliedAmount">Suma de los descuentos en firme.</param>
+    /// <param name="pending">Si queda alguno esperando autorización.</param>
+    /// <param name="authorizedBy">Quién autorizó el último que pedía autorización.</param>
+    public void SetDiscounts(
+        decimal appliedAmount, bool pending, Guid? authorizedBy, TimeProvider? timeProvider = null)
+    {
+        if (Status != ChargeStatus.Captured)
+        {
+            throw new InvalidOperationException(
+                "Solo se descuenta un cargo pendiente de facturar: uno facturado se corrige con nota de crédito.");
+        }
+        if (PricePending && (appliedAmount > 0 || pending))
+        {
+            throw new InvalidOperationException(
+                "Un cargo sin precio no lleva descuento: no hay sobre qué calcularlo.");
+        }
+        if (appliedAmount < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(appliedAmount), "El descuento no puede ser negativo.");
+        }
+        if (appliedAmount > GrossAmount)
+        {
+            throw new ArgumentException("El descuento no puede superar el importe de la línea.", nameof(appliedAmount));
+        }
+
+        DiscountAmount = Math.Round(appliedAmount, 2, MidpointRounding.AwayFromZero);
+        DiscountPending = pending;
+        DiscountAuthorizedBy = authorizedBy;
+        UpdatedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();
     }
 
     /// <summary>Importe de la línea antes de impuesto, ya con el descuento aplicado.</summary>
@@ -288,6 +351,10 @@ public sealed class BillingCharge
         if (PricePending)
         {
             throw new InvalidOperationException("Un cargo sin precio no se factura.");
+        }
+        if (DiscountPending)
+        {
+            throw new InvalidOperationException("Un cargo con un descuento por autorizar no se factura.");
         }
         Status = ChargeStatus.Invoiced;
         UpdatedAt = (timeProvider ?? TimeProvider.System).GetUtcNow();

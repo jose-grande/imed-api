@@ -12,8 +12,8 @@ namespace IMed.Api.Application.Billing;
 /// El cobro de una orden externa tal como lo ve la recepción del laboratorio.
 /// </summary>
 /// <param name="FromConsultation">
-/// La orden salió de una consulta: su cargo está en la cuenta de la consulta, junto con la consulta y
-/// los medicamentos, y se cobra en caja. La recepción no la factura.
+/// Su cargo vive en otra cuenta y se cobra en caja: la orden salió de una consulta (con la consulta y
+/// los medicamentos) o se agregó en caja al cobro de una cuenta del paciente. La recepción no la factura.
 /// </param>
 /// <param name="InvoiceBlocker">Por qué no se puede facturar todavía; null si se puede.</param>
 /// <param name="CollectBlocker">Por qué no se puede cobrar en el acto; null si se puede.</param>
@@ -85,6 +85,20 @@ public sealed class LabOrderCheckoutHandler(
         }
 
         var cuenta = await accounts.FindByOriginAsync(organizationId, BillingAccountOrigin.LabOrder, req, ct);
+        // Agregada en caja al cobro de otra cuenta del paciente ("+ Agregar"): su cargo vive en
+        // esa cuenta y se cobra con ella, como una orden de consulta. Si ya se pagó, la puerta de
+        // prepago lo sabe por el cargo.
+        if (cuenta is null)
+        {
+            foreach (var o in ordenes)
+            {
+                if (await accounts.FindAnyLiveChargeBySourceAsync(organizationId, ChargeSourceKind.LabOrder, o.Id, ct) is not null)
+                {
+                    return new LabCheckoutDto(req, true, null, [], 0m, 0m,
+                        "Esta orden se agregó en caja a la cuenta del paciente: se cobra en caja, con esa cuenta.", null, null);
+                }
+            }
+        }
         var estado = cuenta is null ? null : await statement.HandleAsync(organizationId, cuenta.Id, ct);
         var facturas = new List<InvoiceDto>();
         if (cuenta is not null)

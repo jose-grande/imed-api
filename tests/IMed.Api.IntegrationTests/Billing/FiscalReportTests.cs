@@ -1,5 +1,6 @@
 using FluentAssertions;
 using IMed.Api.Application.Abstractions;
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Billing;
 using IMed.Api.Domain.Billing.Accounts;
 using IMed.Api.Domain.Locations;
@@ -323,11 +324,15 @@ public sealed class FiscalReportTests(ImedApiFixture fixture) : IAsyncLifetime
                 Reason: "Cargado a mano por QA"));
 
         // 2. Descuento autorizado.
-        await sp.GetRequiredService<CaptureChargeHandler>().HandleAsync(
+        var conDescuento = await sp.GetRequiredService<CaptureChargeHandler>().HandleAsync(
             new CaptureChargeCommand(
                 e.OrgId, e.AccountId, e.GravadoId, ChargeSourceKind.Manual, "m-2",
-                DiscountAmount: 500m, DiscountAuthorizedBy: supervisor,
                 Reason: "Descuento autorizado"));
+        var cortesia = await sp.GetRequiredService<SaveDiscountHandler>().HandleAsync(new SaveDiscountCommand(
+            e.OrgId, null, "CORT", "Cortesía", "Amount", "Open", null, RequiresAuthorization: true,
+            "Line", Stackable: false, null, null, null, null, null, null));
+        await sp.GetRequiredService<ApplyLineDiscountHandler>().HandleAsync(new ApplyLineDiscountCommand(
+            e.OrgId, conDescuento.Charge!.Id, cortesia.Id, 500m, null, null, supervisor, LocationScope.Organization));
 
         // 3. Servicio liberado.
         await sp.GetRequiredService<WaiveServiceHandler>().HandleAsync(
@@ -351,7 +356,7 @@ public sealed class FiscalReportTests(ImedApiFixture fixture) : IAsyncLifetime
 
         r.Rows.Should().Contain(x => x.Kind == "WaivedService" && x.AuthorizedBy == supervisor);
         r.Rows.Should().Contain(x => x.Kind == "CashDifference" && x.Amount == -50m);
-        r.Rows.Should().Contain(x => x.Kind == "AuthorizedDiscount" && x.AuthorizedBy == supervisor);
+        r.Rows.Should().Contain(x => x.Kind == "Discount" && x.AuthorizedBy == supervisor && x.Amount == 500m);
     }
 
     [Fact]

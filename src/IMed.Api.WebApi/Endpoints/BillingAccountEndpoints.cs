@@ -52,7 +52,12 @@ public static class BillingAccountEndpoints
 
         group.MapPost("/charges/{chargeId:guid}/reverse", ReverseAsync)
             .WithName("ReverseCharge")
-            .WithSummary("Reversa un cargo con motivo. No lo borra.")
+            .WithSummary("Reversa un cargo con motivo. No lo borra. Un examen sin muestra anula también su orden.")
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
+
+        group.MapGet("/charges/{chargeId:guid}/reverse-preview", ReversePreviewAsync)
+            .WithName("PreviewReverseCharge")
+            .WithSummary("Qué pasa al reversar el cargo: si es un examen sin muestra, se anula su orden.")
             .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.BillingSupervise));
 
         return app;
@@ -179,13 +184,22 @@ public static class BillingAccountEndpoints
             ? (sourceKind == ChargeSourceKind.Manual ? Guid.CreateVersion7().ToString() : string.Empty)
             : request.SourceId;
 
+        // Antes se aceptaba un monto de descuento —y quién lo autorizó— escrito por el cliente. Ahora
+        // los descuentos salen del catálogo y la autorización la registra el servidor.
+        if (request.DiscountAmount is > 0)
+        {
+            return Results.Problem(
+                title: "Solicitud inválida",
+                detail: "Los descuentos se aplican desde el catálogo de descuentos, después de agregar el cargo.",
+                statusCode: StatusCodes.Status400BadRequest);
+        }
+
         try
         {
             var resultado = await handler.HandleAsync(new CaptureChargeCommand(
                 orgId.Value, accountId, request.BillableItemId, sourceKind, sourceId,
-                request.Quantity ?? 1m, request.DiscountAmount ?? 0m,
+                request.Quantity ?? 1m,
                 RequestedByUserId: ParseSub(principal),
-                DiscountAuthorizedBy: request.DiscountAuthorizedBy,
                 PerformedAt: request.PerformedAt,
                 PerformerPractitionerId: request.PerformerPractitionerId,
                 SourceFhirRef: request.SourceFhirRef,
@@ -226,7 +240,7 @@ public static class BillingAccountEndpoints
         try
         {
             var alcance = await ScopeRun.ForAsync(principal, scopes, orgId.Value, PermissionCatalog.BillingSupervise, ct);
-            var cargo = await handler.HandleAsync(orgId.Value, chargeId, request.Reason, alcance, ct);
+            var cargo = await handler.HandleAsync(orgId.Value, chargeId, request.Reason, alcance, EndpointRun.User(principal), ct);
             return cargo is null ? Results.NotFound() : Results.Ok(cargo);
         }
         catch (OutOfLocationScopeException ex)
@@ -244,6 +258,11 @@ public static class BillingAccountEndpoints
                 title: "Estado inválido", detail: ex.Message, statusCode: StatusCodes.Status409Conflict);
         }
     }
+
+    private static Task<IResult> ReversePreviewAsync(
+        Guid chargeId, ClaimsPrincipal principal, ReverseChargeHandler handler, CancellationToken ct) =>
+        EndpointRun.Org(principal, async org =>
+            await handler.PreviewAsync(org, chargeId, ct) is { } dto ? Results.Ok(dto) : Results.NotFound());
 
     private static IResult Forbidden() =>
         Results.Problem(
@@ -274,7 +293,6 @@ public sealed record CaptureChargeRequest(
     string? SourceId,
     decimal? Quantity,
     decimal? DiscountAmount,
-    Guid? DiscountAuthorizedBy,
     DateTimeOffset? PerformedAt,
     string? PerformerPractitionerId,
     string? SourceFhirRef,

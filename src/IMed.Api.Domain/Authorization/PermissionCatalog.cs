@@ -19,6 +19,13 @@ public static class PermissionCatalog
     public const string LabValidate = "lab.validate";
     public const string LabManage = "lab.manage";
 
+    /// <summary>
+    /// Anular órdenes de laboratorio que todavía no tienen muestra: el paciente ya no se hace el
+    /// examen o se ordenó por error. Aparte de <see cref="LabOperate"/> porque anular quita un
+    /// cargo; la orden no se borra, queda revocada con quién y por qué.
+    /// </summary>
+    public const string LabOrdersCancel = "lab.orders.cancel";
+
     // --- Métodos de consulta de expediente (ADR-007 §4) ---------------------
     // Se siembran ahora y los consume SEC-4: el alcance de un acceso se declara
     // en la puerta de entrada, en vez de evaluarse como predicado en cada lectura.
@@ -73,6 +80,20 @@ public static class PermissionCatalog
     /// las listas de las sedes asignadas al usuario, nunca las generales ni las de otras sedes.
     /// </summary>
     public const string BillingPricing = "billing.pricing";
+
+    /// <summary>
+    /// Mantener el catálogo de descuentos. Separado de <see cref="BillingSupervise"/> por la misma
+    /// razón que los tarifarios. Con alcance de sede solo se mantienen los descuentos que valen
+    /// únicamente en las sedes del usuario.
+    /// </summary>
+    public const string BillingDiscountsManage = "billing.discounts.manage";
+
+    /// <summary>
+    /// Autorizar los descuentos que lo piden. Quien lo tiene y aplica uno queda registrado como su
+    /// autorizante: es lo que permite que en una clínica pequeña el cajero decida. Con alcance de
+    /// sede, autoriza solo los de cargos de sus sedes.
+    /// </summary>
+    public const string BillingDiscountsAuthorize = "billing.discounts.authorize";
 
     // --- Inventario y farmacia (plan de salida a producción, F0.7) -----------
     /// <summary>Ver existencias, lotes, kardex, artículos, bodegas y proveedores.</summary>
@@ -148,7 +169,8 @@ public static class PermissionCatalog
     /// (<see cref="PermissionScope.Location"/>). Solo los que el API sabe aplicar por sede: un
     /// alcance que nadie respeta sería una promesa falsa en la pantalla de roles.
     /// </summary>
-    public static IReadOnlyList<string> LocationScopable => [BillingPricing, BillingSupervise, InventoryManage];
+    public static IReadOnlyList<string> LocationScopable =>
+        [BillingPricing, BillingSupervise, BillingDiscountsManage, BillingDiscountsAuthorize, InventoryManage];
 
     public static bool SupportsLocationScope(string permissionCode) =>
         LocationScopable.Contains(permissionCode, StringComparer.Ordinal);
@@ -161,6 +183,9 @@ public static class PermissionCatalog
     public static IReadOnlyList<(string Permission, string DerivedFrom)> Derived =>
     [
         (BillingPricing, BillingSupervise),
+        (BillingDiscountsManage, BillingSupervise),
+        (BillingDiscountsAuthorize, BillingSupervise),
+        (LabOrdersCancel, LabManage),
     ];
 
     public static IReadOnlyList<(string Code, string Module, string Description)> All =>
@@ -169,6 +194,7 @@ public static class PermissionCatalog
         (LabOperate, "lab", "Operar el laboratorio: recibir muestras, capturar resultados"),
         (LabValidate, "lab", "Validar y liberar informes"),
         (LabManage, "lab", "Configurar el laboratorio: catálogo, reglas, formatos"),
+        (LabOrdersCancel, "lab", "Anular órdenes de laboratorio que todavía no tienen muestra"),
 
         (RecordSearchDemographics, "record", "Buscar pacientes y ver solo su identificación"),
         (RecordReadOwn, "record", "Ver expedientes donde el profesional firmó algo"),
@@ -186,8 +212,10 @@ public static class PermissionCatalog
         (BillingCharge, "billing", "Abrir cuentas y capturar cargos"),
         (BillingCollect, "billing", "Cobrar, emitir documentos y arquear el propio turno"),
         (BillingInvoice, "billing", "Emitir facturas sin cobrarlas (crédito, aseguradoras, pago posterior)"),
-        (BillingSupervise, "billing", "Autorizar descuentos y anulaciones, gestionar CAI y arqueos ajenos"),
+        (BillingSupervise, "billing", "Autorizar anulaciones, gestionar CAI y arqueos ajenos"),
         (BillingPricing, "billing", "Mantener los tarifarios: listas de precios y sus precios"),
+        (BillingDiscountsManage, "billing", "Mantener el catálogo de descuentos"),
+        (BillingDiscountsAuthorize, "billing", "Autorizar los descuentos que piden autorización"),
 
         (InventoryRead, "inventory", "Ver existencias, lotes, kardex, artículos y proveedores"),
         (InventoryOperate, "inventory", "Registrar entradas de compra, traslados, consumo interno y conteos"),
@@ -209,10 +237,12 @@ public static class PermissionCatalog
     [
         // org_admin administra su organización y puede hacer todo lo operativo.
         ("org_admin", LabRead), ("org_admin", LabOperate), ("org_admin", LabValidate), ("org_admin", LabManage),
+        ("org_admin", LabOrdersCancel),
         ("org_admin", RecordSearchDemographics), ("org_admin", RecordReadAny), ("org_admin", LabResultReadAny),
         ("org_admin", RecordWrite), ("org_admin", RecordPreclinic), ("org_admin", AgendaRead),
         ("org_admin", BillingRead), ("org_admin", BillingCharge), ("org_admin", BillingCollect), ("org_admin", BillingSupervise),
         ("org_admin", BillingInvoice), ("org_admin", BillingPricing),
+        ("org_admin", BillingDiscountsManage), ("org_admin", BillingDiscountsAuthorize),
         ("org_admin", OrgManage), ("org_admin", OrgTeamManage), ("org_admin", OrgLocationsManage), ("org_admin", OrgPolicyManage),
         ("org_admin", InventoryRead), ("org_admin", InventoryOperate), ("org_admin", InventoryManage),
         ("org_admin", PharmacyDispense), ("org_admin", PharmacySell),
@@ -240,7 +270,7 @@ public static class PermissionCatalog
         ("pathologist", RecordSearchDemographics), ("pathologist", LabResultReadAny),
 
         ("lab_supervisor", LabRead), ("lab_supervisor", LabOperate), ("lab_supervisor", LabValidate),
-        ("lab_supervisor", LabManage), ("lab_supervisor", RecordSearchDemographics),
+        ("lab_supervisor", LabManage), ("lab_supervisor", LabOrdersCancel), ("lab_supervisor", RecordSearchDemographics),
         ("lab_supervisor", LabResultReadAny), ("lab_supervisor", OrgLocationsManage),
 
         // Facturación (U1). Los tres reciben `record.search.demographics` y nada más del
@@ -257,6 +287,7 @@ public static class PermissionCatalog
         ("billing_supervisor", BillingRead), ("billing_supervisor", BillingCharge),
         ("billing_supervisor", BillingCollect), ("billing_supervisor", BillingSupervise),
         ("billing_supervisor", BillingInvoice), ("billing_supervisor", BillingPricing),
+        ("billing_supervisor", BillingDiscountsManage), ("billing_supervisor", BillingDiscountsAuthorize),
         ("billing_supervisor", RecordSearchDemographics),
 
         // Inventario y farmacia (F0.7). Farmacia identifica al paciente para despachar o vender,

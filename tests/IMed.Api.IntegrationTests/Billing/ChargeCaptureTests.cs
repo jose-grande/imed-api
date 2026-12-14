@@ -228,67 +228,10 @@ public sealed class ChargeCaptureTests(ImedApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
-    public async Task UnDescuentoSobreElTope_noSeAplicaSinAutorizacion()
+    public async Task ElCargo_congelaElPisoDelTarifario()
     {
-        // Criterio de aceptación 5.
-        var e = await ArrangeAsync(precioBase: 1000m);
-        var userId = Guid.NewGuid();
-
-        using var scope = fixture.Factory.Services.CreateScope();
-        var sp = scope.ServiceProvider;
-        await sp.GetRequiredService<IAuthorizationLimitRepository>().AddAsync(
-            UserAuthorizationLimit.Create(
-                e.OrgId, userId, AuthorizationLimitKind.DiscountAmount, 100m,
-                new DateOnly(2026, 1, 1)));
-
-        var capture = sp.GetRequiredService<CaptureChargeHandler>();
-
-        var sobreTope = await capture.HandleAsync(new CaptureChargeCommand(
-            e.OrgId, e.AccountId, e.ItemId, ChargeSourceKind.Manual, "m-1",
-            DiscountAmount: 300m, RequestedByUserId: userId, Reason: "Cortesía"));
-
-        sobreTope.Succeeded.Should().BeFalse();
-        sobreTope.Rejected.Should().Contain("autorización",
-            "superar el tope abre el flujo de autorización, no rechaza sin salida");
-
-        // Con supervisor que lo autoriza, pasa — y queda registrado quién fue.
-        var supervisor = Guid.NewGuid();
-        var autorizado = await capture.HandleAsync(new CaptureChargeCommand(
-            e.OrgId, e.AccountId, e.ItemId, ChargeSourceKind.Manual, "m-2",
-            DiscountAmount: 300m, RequestedByUserId: userId,
-            DiscountAuthorizedBy: supervisor, Reason: "Cortesía autorizada"));
-
-        autorizado.Succeeded.Should().BeTrue();
-        autorizado.Charge!.DiscountAuthorizedBy.Should().Be(supervisor);
-    }
-
-    [Fact]
-    public async Task UnDescuentoDentroDelTope_pasaSinAutorizacion()
-    {
-        var e = await ArrangeAsync(precioBase: 1000m);
-        var userId = Guid.NewGuid();
-
-        using var scope = fixture.Factory.Services.CreateScope();
-        var sp = scope.ServiceProvider;
-        await sp.GetRequiredService<IAuthorizationLimitRepository>().AddAsync(
-            UserAuthorizationLimit.Create(
-                e.OrgId, userId, AuthorizationLimitKind.DiscountAmount, 100m, new DateOnly(2026, 1, 1)));
-
-        var r = await sp.GetRequiredService<CaptureChargeHandler>().HandleAsync(
-            new CaptureChargeCommand(
-                e.OrgId, e.AccountId, e.ItemId, ChargeSourceKind.Manual, "m-3",
-                DiscountAmount: 80m, RequestedByUserId: userId, Reason: "Cortesía"));
-
-        r.Succeeded.Should().BeTrue();
-        r.Charge!.DiscountAuthorizedBy.Should().BeNull(
-            "dentro del tope no hace falta autorización, y null no significa 'nadie lo autorizó'");
-    }
-
-    [Fact]
-    public async Task UnDescuentoQuePasaElPisoDelTarifario_seRechazaAunqueEsteDentroDelTope()
-    {
-        // El piso protege el margen y el tope protege la caja: son cosas distintas. El piso no es
-        // negociable por nivel jerárquico, así que ni autorizado pasa.
+        // El piso viaja con el cargo igual que el precio: si después cambian el tarifario, los
+        // descuentos de este cargo se siguen midiendo contra el piso con el que se cobró.
         var e = await ArrangeAsync(precioBase: 1000m);
 
         using var scope = fixture.Factory.Services.CreateScope();
@@ -297,16 +240,15 @@ public sealed class ChargeCaptureTests(ImedApiFixture fixture) : IAsyncLifetime
             new CreatePriceListCommand(
                 e.OrgId, "PUB", "Lista pública", "Public", new DateOnly(2026, 1, 1), null, 0, "HNL"));
         await sp.GetRequiredService<SetPriceHandler>().HandleAsync(new SetPriceCommand(
-            e.OrgId, lista.Id, e.ItemId, 1000m, new DateOnly(2026, 1, 1), null,
-            MinPrice: 900m, DiscountPctMax: null));
+            e.OrgId, lista.Id, e.ItemId, 1000m, new DateOnly(2026, 1, 1), null, MinPrice: 900m));
 
         var r = await sp.GetRequiredService<CaptureChargeHandler>().HandleAsync(
             new CaptureChargeCommand(
-                e.OrgId, e.AccountId, e.ItemId, ChargeSourceKind.Manual, "m-4",
-                DiscountAmount: 200m, DiscountAuthorizedBy: Guid.NewGuid(), Reason: "Cortesía"));
+                e.OrgId, e.AccountId, e.ItemId, ChargeSourceKind.Manual, "m-4", Reason: "Cargado a mano"));
 
-        r.Succeeded.Should().BeFalse();
-        r.Rejected.Should().Contain("piso");
+        r.Succeeded.Should().BeTrue(r.Rejected);
+        r.Charge!.MinUnitPrice.Should().Be(900m);
+        r.Charge.DiscountAmount.Should().Be(0m);
     }
 
     [Fact]

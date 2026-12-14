@@ -123,7 +123,7 @@ public sealed class LabOrderChargeReconciler(
         }
 
         var cargo = await LabOrderChargeDescriber.DescribeAsync(catalog, orgId, orden, ct);
-        var r = await capture.HandleAsync(orgId, [cargo], sede, ct);
+        var r = await capture.HandleAsync(orgId, [cargo], sede, ct: ct);
         return r.Captured > 0 ? "capturada" : r.AlreadyCharged > 0 ? "ya-cobrada" : "sin-cobrable";
     }
 }

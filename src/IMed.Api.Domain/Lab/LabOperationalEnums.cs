@@ -22,6 +22,8 @@ public enum OrderIntakeStatus
     PendingCollection = 5,
     /// <summary>Referida a laboratorio externo (no realizable en la sede o por elección del paciente) — F3.</summary>
     Referred = 6,
+    /// <summary>Orden anulada antes de tomar la muestra: el paciente no se la hace.</summary>
+    Cancelled = 7,
 }
 
 /// <summary>Tipo de evento del ciclo de vida de la muestra.</summary>

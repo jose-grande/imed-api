@@ -170,6 +170,7 @@ app.MapBillingInvoiceEndpoints();
 app.MapBillingCashEndpoints();
 app.MapBillingPaymentTerminalEndpoints();
 app.MapBillingGateEndpoints();
+app.MapBillingDiscountEndpoints();
 app.MapBillingReportEndpoints();
 app.MapConsultationBillingEndpoints();
 app.MapAuthorizationEndpoints();

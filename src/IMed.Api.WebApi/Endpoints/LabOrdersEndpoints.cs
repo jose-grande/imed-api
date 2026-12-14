@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using IMed.Api.Application.LabOrders;
+using IMed.Api.Domain.Authorization;
+using IMed.Api.WebApi.Http;
 
 namespace IMed.Api.WebApi.Endpoints;
 
@@ -34,6 +36,9 @@ public static class LabOrdersEndpoints
             .WithSummary("Crea una orden de laboratorio (vía gateway).");
         group.MapPut("/{id}", UpdateAsync).WithName("UpdateLabOrder")
             .WithSummary("Actualiza una orden (promover draft→active, revocar, etc.).");
+        group.MapPost("/cancel", CancelAsync).WithName("CancelLabOrders")
+            .WithSummary("Anula exámenes sin muestra: la orden queda revocada y su cargo se reversa.")
+            .RequireAuthorization(PermissionPolicy.For(PermissionCatalog.LabOrdersCancel));
         group.MapGet("/{id}", GetAsync).WithName("GetLabOrder");
         group.MapGet("/by-encounter/{encounterId}", ByEncounterAsync).WithName("ListLabOrdersByEncounter");
         group.MapGet("/by-patient/{patientId}", ByPatientAsync).WithName("ListLabOrdersByPatient");
@@ -109,6 +114,13 @@ public static class LabOrdersEndpoints
         new(orgId, id, r.PatientFhirId, r.EncounterFhirId, r.RequesterPractitionerId, r.Status, r.Priority,
             r.LoincCode, r.LocalCode, r.LocalSystem, r.CodeText, r.CodeDisplay, r.OccurrenceDateTime,
             r.ReasonText, r.Note, r.Requisition);
+
+    private static Task<IResult> CancelAsync(
+        CancelLabOrdersRequest request, ClaimsPrincipal principal, LabOrderCancellation handler, CancellationToken ct) =>
+        EndpointRun.Org(principal, async org => EndpointRun.User(principal) is not { } user
+            ? EndpointRun.Forbidden("El token no trae usuario.")
+            : Results.Ok(await handler.HandleAsync(
+                new CancelLabOrdersCommand(org, user, request.ServiceRequestIds ?? [], request.Reason ?? ""), ct)));
 
     private static Guid? ParseOrg(ClaimsPrincipal principal) =>
         Guid.TryParse(principal.FindFirstValue("organization_id"), out var id) ? id : null;
@@ -198,3 +210,6 @@ public sealed record CreateLabOrderApiRequest(
     string? ReasonText,
     string? Note,
     string? Requisition);
+
+/// <summary>Exámenes (ServiceRequest) a anular y el motivo.</summary>
+public sealed record CancelLabOrdersRequest(IReadOnlyList<string>? ServiceRequestIds, string? Reason);

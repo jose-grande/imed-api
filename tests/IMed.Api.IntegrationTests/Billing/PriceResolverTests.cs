@@ -258,7 +258,7 @@ public sealed class PriceResolverTests
     }
 
     [Fact]
-    public void ElPisoYElTope_viajanConElPrecioResuelto()
+    public void ElPiso_viajaConElPrecioResuelto()
     {
         // El piso importa tanto como el precio: sin él, un descuento autorizado puede dejar la
         // línea por debajo del costo y eso se descubre mirando márgenes a fin de mes.
@@ -266,12 +266,11 @@ public sealed class PriceResolverTests
         var lista = PriceList.Create(Org, "PUB", "Pública", PriceListKind.Public, new DateOnly(2026, 1, 1));
         var precio = PriceListItem.Create(
             Org, lista.Id, item.Id, 450m, new DateOnly(2026, 1, 1),
-            minPrice: 380m, discountPctMax: 15m);
+            minPrice: 380m);
 
         var r = PriceResolver.Resolve(item, [new PriceCandidate(lista, precio)], Hoy);
 
         r.MinPrice.Should().Be(380m);
-        r.DiscountPctMax.Should().Be(15m);
     }
 
     [Fact]

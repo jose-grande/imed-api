@@ -1,6 +1,7 @@
 using FluentAssertions;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Application.Billing;
+using IMed.Api.Application.LabOrders;
 using IMed.Api.Application.LabReception;
 using IMed.Api.Application.Patients;
 using IMed.Api.Domain.Billing.Accounts;
@@ -144,6 +145,66 @@ public sealed class CounterSaleTests(ImedApiFixture fixture) : IAsyncLifetime
     }
 
     [Fact]
+    public async Task AgregarAUnCobro_cargaElExamenEnEsaCuenta_ySaleEnUnaSolaFactura()
+    {
+        // El paciente debía una curación y, ya en caja, decide hacerse el hemograma opcional. El
+        // examen va al laboratorio como orden, pero su cargo entra en la cuenta que se está
+        // cobrando: una cuenta, un cobro, una factura.
+        var e = await ArrangeAsync();
+        var debia = await ConAsync(h => h.CreateAsync(e.OrgId, e.UserId, new CounterSaleInput(
+            "pat-junto", "Rosa Funes", null, [new CounterSaleProcedure(e.Curacion)])));
+        var agregado = await ConAsync(h => h.CreateAsync(e.OrgId, e.UserId, new CounterSaleInput(
+            "pat-junto", "Rosa Funes", [e.Hemograma], null, IntoAccountId: debia.AccountId)));
+
+        agregado.AccountId.Should().Be(debia.AccountId);
+        agregado.Requisition.Should().NotBeNullOrEmpty("el laboratorio igual recibe su orden");
+
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            var repo = sp.GetRequiredService<IBillingAccountRepository>();
+            (await repo.ListChargesAsync(e.OrgId, debia.AccountId)).Should().HaveCount(2);
+            (await repo.FindByOriginAsync(e.OrgId, BillingAccountOrigin.LabOrder, agregado.Requisition!))
+                .Should().BeNull("la orden no abrió una cuenta propia");
+
+            // La recepción del laboratorio no la cobra aparte: dice que va en caja.
+            var recepcion = await sp.GetRequiredService<LabOrderCheckoutHandler>()
+                .GetAsync(e.OrgId, e.UserId, agregado.Requisition!);
+            recepcion!.FromConsultation.Should().BeTrue();
+            recepcion.InvoiceBlocker.Should().Contain("se agregó en caja");
+
+            var cobro = await sp.GetRequiredService<AccountCheckoutHandler>().CheckoutAsync(
+                e.OrgId, e.UserId, debia.AccountId, new AccountCheckoutInput(null, null, [new TenderLine("Cash", 500m, null)]));
+            cobro!.Invoice!.Lines.Should().HaveCount(2, "una sola factura con la curación y el hemograma");
+            cobro.Payment!.Succeeded.Should().BeTrue(cobro.Payment.Message);
+        }
+
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            var orden = (await sp.GetRequiredService<IHapiFhirClient>()
+                .SearchLabOrdersByRequisitionAsync(agregado.Requisition!, $"org-{e.OrgId}")).Single();
+            (await sp.GetRequiredService<IServiceGate>().EvaluateAsync(e.OrgId, orden.Id, "routine"))
+                .Verdict.Should().Be("Authorized", "el laboratorio la ve pagada");
+        }
+    }
+
+    [Fact]
+    public async Task AgregarALaCuentaDeOtroPaciente_seRechaza_sinCrearLaOrden()
+    {
+        var e = await ArrangeAsync();
+        var ajena = await ConAsync(h => h.CreateAsync(e.OrgId, e.UserId, new CounterSaleInput(
+            "pat-b", "Beto", null, [new CounterSaleProcedure(e.Curacion)])));
+        var ordenesAntes = fixture.Hapi.ServiceRequestCount;
+
+        var agregar = () => ConAsync(h => h.CreateAsync(e.OrgId, e.UserId, new CounterSaleInput(
+            "pat-a", "Ana", [e.Hemograma], null, IntoAccountId: ajena.AccountId)));
+
+        await agregar.Should().ThrowAsync<ArgumentException>().WithMessage("*otro paciente*");
+        fixture.Hapi.ServiceRequestCount.Should().Be(ordenesAntes, "no queda una orden suelta en el laboratorio");
+    }
+
+    [Fact]
     public async Task SoloProcedimientos_vanALaCuentaCorrienteDelPaciente()
     {
         var e = await ArrangeAsync();
@@ -253,5 +314,134 @@ public sealed class CounterSaleTests(ImedApiFixture fixture) : IAsyncLifetime
             .Should().ThrowAsync<ArgumentException>().WithMessage("*nombres*");
         await FluentActions.Invoking(() => alta.HandleAsync(Comando("0801-1990-54321", nacimiento: new DateOnly(2999, 1, 1))))
             .Should().ThrowAsync<ArgumentException>().WithMessage("*nacimiento*");
+    }
+
+    // ── Anular órdenes de laboratorio ───────────────────────────────────────────
+
+    private async Task<(CounterSaleResult Venta, string Orden)> VentaDeHemogramaAsync(Escenario e, string paciente)
+    {
+        var venta = await ConAsync(h => h.CreateAsync(e.OrgId, e.UserId, new CounterSaleInput(paciente, "Paciente", [e.Hemograma], null)));
+        return (venta, venta.ServiceRequestIds.Single());
+    }
+
+    private async Task<IReadOnlyList<CancelLabOrderOutcome>> AnularAsync(Escenario e, string orden, string motivo = "El paciente ya no se lo hace")
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        return await scope.ServiceProvider.GetRequiredService<LabOrderCancellation>()
+            .HandleAsync(new CancelLabOrdersCommand(e.OrgId, e.UserId, [orden], motivo));
+    }
+
+    private async Task<(string Estado, ChargeStatus Cargo)> EstadoAsync(Escenario e, CounterSaleResult venta, string orden)
+    {
+        using var scope = fixture.Factory.Services.CreateScope();
+        var sp = scope.ServiceProvider;
+        var sr = await sp.GetRequiredService<IHapiFhirClient>().GetLabOrderAsync(orden, $"org-{e.OrgId}");
+        var cargo = (await sp.GetRequiredService<IBillingAccountRepository>().ListChargesAsync(e.OrgId, venta.AccountId)).Single();
+        return (sr!.Status, cargo.Status);
+    }
+
+    [Fact]
+    public async Task AnularUnaOrdenSinMuestra_laRevoca_yReversaSuCargo()
+    {
+        var e = await ArrangeAsync();
+        var (venta, orden) = await VentaDeHemogramaAsync(e, "pat-anula-1");
+
+        var r = (await AnularAsync(e, orden)).Single();
+
+        r.Cancelled.Should().BeTrue(r.Blocker);
+        (await EstadoAsync(e, venta, orden)).Should().Be(("revoked", ChargeStatus.Reversed));
+        (await AnularAsync(e, orden)).Single().Cancelled.Should().BeTrue("anular dos veces no es un error");
+    }
+
+    [Fact]
+    public async Task ConLaTomaIniciada_noSeAnula_yElCargoSigue()
+    {
+        var e = await ArrangeAsync();
+        var (venta, orden) = await VentaDeHemogramaAsync(e, "pat-anula-2");
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            await sp.GetRequiredService<ComputeCollectionPlanHandler>().HandleAsync(e.OrgId, venta.Requisition!, e.UserId);
+            var plan = await sp.GetRequiredService<GenerateLabelsHandler>().HandleAsync(e.OrgId, venta.Requisition!, e.UserId);
+            await sp.GetRequiredService<AdvanceContainerHandler>().HandleAsync(e.OrgId, plan!.Containers[0].Id, "start", null, e.UserId);
+        }
+
+        var r = (await AnularAsync(e, orden)).Single();
+
+        r.Cancelled.Should().BeFalse();
+        r.Blocker.Should().Contain("tomó la muestra");
+        (await EstadoAsync(e, venta, orden)).Should().Be(("active", ChargeStatus.Captured));
+    }
+
+    [Fact]
+    public async Task UnaOrdenPagada_seAnula_peroElCargoQueda_yLaDevolucionSaleEnExcepciones()
+    {
+        var e = await ArrangeAsync();
+        var (venta, orden) = await VentaDeHemogramaAsync(e, "pat-anula-3");
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            (await scope.ServiceProvider.GetRequiredService<AccountCheckoutHandler>().CheckoutAsync(
+                e.OrgId, e.UserId, venta.AccountId, new AccountCheckoutInput(null, null, [new TenderLine("Cash", 350m, null)])))!
+                .Payment!.Succeeded.Should().BeTrue();
+        }
+
+        // Con cobro antes del servicio esto es lo normal: pagó y decidió no hacérselo.
+        var r = (await AnularAsync(e, orden)).Single();
+
+        r.Cancelled.Should().BeTrue(r.Blocker);
+        r.Notice.Should().Contain("nota de crédito");
+        (await EstadoAsync(e, venta, orden)).Should().Be(("revoked", ChargeStatus.Invoiced), "el laboratorio no devuelve dinero");
+
+        using var scope2 = fixture.Factory.Services.CreateScope();
+        var reporte = await scope2.ServiceProvider.GetRequiredService<GetExceptionReportHandler>().HandleAsync(e.OrgId, null, null);
+        reporte.CancelledPaidLabOrders.Should().Be(1);
+        reporte.Rows.Should().ContainSingle(x => x.Kind == "CancelledPaidLabOrder")
+            .Which.Reason.Should().Contain("El paciente ya no se lo hace");
+    }
+
+    [Fact]
+    public async Task ReversarEnCajaElCargoDeUnExamenSinMuestra_anulaTambienLaOrden()
+    {
+        var e = await ArrangeAsync();
+        var (venta, orden) = await VentaDeHemogramaAsync(e, "pat-anula-4");
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            var cargo = (await sp.GetRequiredService<IBillingAccountRepository>().ListChargesAsync(e.OrgId, venta.AccountId)).Single();
+            var reversa = sp.GetRequiredService<ReverseChargeHandler>();
+
+            var aviso = await reversa.PreviewAsync(e.OrgId, cargo.Id);
+            aviso!.CancelsLabOrder.Should().BeTrue();
+            aviso.Message.Should().Contain("también se anula la orden");
+
+            (await reversa.HandleAsync(e.OrgId, cargo.Id, "Se registró por error", userId: e.UserId))!
+                .Status.Should().Be(nameof(ChargeStatus.Reversed));
+        }
+
+        (await EstadoAsync(e, venta, orden)).Should().Be(("revoked", ChargeStatus.Reversed));
+    }
+
+    [Fact]
+    public async Task ReversarConLaTomaIniciada_soloReversaElCargo()
+    {
+        var e = await ArrangeAsync();
+        var (venta, orden) = await VentaDeHemogramaAsync(e, "pat-anula-5");
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            await sp.GetRequiredService<ComputeCollectionPlanHandler>().HandleAsync(e.OrgId, venta.Requisition!, e.UserId);
+            var plan = await sp.GetRequiredService<GenerateLabelsHandler>().HandleAsync(e.OrgId, venta.Requisition!, e.UserId);
+            await sp.GetRequiredService<AdvanceContainerHandler>().HandleAsync(e.OrgId, plan!.Containers[0].Id, "start", null, e.UserId);
+        }
+        using (var scope = fixture.Factory.Services.CreateScope())
+        {
+            var sp = scope.ServiceProvider;
+            var cargo = (await sp.GetRequiredService<IBillingAccountRepository>().ListChargesAsync(e.OrgId, venta.AccountId)).Single();
+            var reversa = sp.GetRequiredService<ReverseChargeHandler>();
+            (await reversa.PreviewAsync(e.OrgId, cargo.Id))!.CancelsLabOrder.Should().BeFalse();
+            await reversa.HandleAsync(e.OrgId, cargo.Id, "Cortesía", userId: e.UserId);
+        }
+
+        (await EstadoAsync(e, venta, orden)).Should().Be(("active", ChargeStatus.Reversed));
     }
 }

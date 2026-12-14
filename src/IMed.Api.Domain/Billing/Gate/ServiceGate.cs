@@ -87,7 +87,7 @@ public sealed record GateDecision(
 
     public static GateDecision Waived(Guid by, string reason) => new(
         GateVerdict.Waived, GateReason.ExplicitWaiver,
-        $"Liberado sin cobrar: {reason}",
+        $"Procesado sin pago previo: {reason}",
         WaivedBy: by, WaiverReason: reason);
 }
 

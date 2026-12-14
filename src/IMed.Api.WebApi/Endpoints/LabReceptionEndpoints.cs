@@ -232,7 +232,7 @@ public static class LabReceptionEndpoints
         {
             return Results.Problem(title: "Solicitud inválida", detail: "Falta el número de orden.", statusCode: StatusCodes.Status400BadRequest);
         }
-        var result = await handler.HandleAsync(orgId.Value, request.Requisition, userId.Value, ct);
+        var result = await handler.HandleAsync(orgId.Value, request.Requisition, userId.Value, ct: ct);
         return result is null ? Results.NotFound() : Results.Ok(result);
     }
 

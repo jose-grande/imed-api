@@ -225,6 +225,28 @@ public sealed class OrderIntake
         UpdatedAt = now;
     }
 
+    /// <summary>
+    /// La orden se anuló antes de tomar la muestra (el paciente ya no se la hace). Solo desde
+    /// estados sin muestra: una orden con muestra o resultados no se anula, se rechaza o se corrige.
+    /// </summary>
+    public void MarkCancelled(string reason, Guid by, TimeProvider? timeProvider = null)
+    {
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            throw new ArgumentException("El motivo de la anulación es obligatorio.", nameof(reason));
+        }
+        if (SpecimenFhirId is not null || ReportFhirId is not null
+            || Status is OrderIntakeStatus.Received or OrderIntakeStatus.Completed or OrderIntakeStatus.Rejected)
+        {
+            throw new InvalidOperationException("La orden ya tiene muestra: no se anula.");
+        }
+        var now = (timeProvider ?? TimeProvider.System).GetUtcNow();
+        Status = OrderIntakeStatus.Cancelled;
+        BlockReason = reason.Trim();
+        ReceivedBy = by;
+        UpdatedAt = now;
+    }
+
     /// <summary>Rechazo de la muestra en recepción (incidencia preanalítica) — LIS-RD-17.</summary>
     public void MarkRejected(string reason, Guid by, TimeProvider? timeProvider = null)
     {

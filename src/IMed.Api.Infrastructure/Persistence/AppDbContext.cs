@@ -6,6 +6,7 @@ using IMed.Api.Domain.Billing;
 using IMed.Api.Domain.Billing.Accounts;
 using IMed.Api.Domain.Billing.Cash;
 using IMed.Api.Domain.Billing.Catalog;
+using IMed.Api.Domain.Billing.Discounts;
 using IMed.Api.Domain.Billing.Fiscal;
 using IMed.Api.Domain.Billing.Gate;
 using IMed.Api.Domain.Billing.Invoicing;
@@ -113,6 +114,8 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
     public DbSet<PaymentTerminal> PaymentTerminals => Set<PaymentTerminal>();
     public DbSet<PaymentAllocation> PaymentAllocations => Set<PaymentAllocation>();
     public DbSet<ServiceWaiver> ServiceWaivers => Set<ServiceWaiver>();
+    public DbSet<Discount> Discounts => Set<Discount>();
+    public DbSet<ChargeDiscount> ChargeDiscounts => Set<ChargeDiscount>();
 
     // Antecedentes pendientes de la consulta (Épica P, P-D3)
     public DbSet<EncounterHistoryDraft> EncounterHistoryDrafts => Set<EncounterHistoryDraft>();
@@ -568,6 +571,70 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
         });
 
         // Puerta de prepago (FAC-7): constancia de lo que se dio sin cobrar.
+        b.Entity<Discount>(e =>
+        {
+            e.ToTable("billing_discount");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.OrganizationId).IsRequired();
+            e.Property(x => x.Code).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Name).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20).IsRequired();
+            e.Property(x => x.ValueMode).HasConversion<string>().HasMaxLength(20).IsRequired();
+            e.Property(x => x.Value).HasPrecision(19, 4);
+            e.Property(x => x.RequiresAuthorization).IsRequired();
+            e.Property(x => x.Level).HasConversion<string>().HasMaxLength(20).IsRequired();
+            e.Property(x => x.Stackable).IsRequired();
+            e.Property(x => x.ReferenceLabel).HasMaxLength(100);
+            e.Property(x => x.ValidFrom);
+            e.Property(x => x.ValidTo);
+            e.PrimitiveCollection(x => x.LocationIds).IsRequired();
+            e.PrimitiveCollection(x => x.ItemKinds).IsRequired().ElementType().HasConversion<string>();
+            e.PrimitiveCollection(x => x.BillableItemIds).IsRequired();
+            e.Property(x => x.Active).IsRequired();
+            e.Property(x => x.CreatedAt).IsRequired();
+            e.Property(x => x.UpdatedAt).IsRequired();
+
+            e.HasIndex(x => new { x.OrganizationId, x.Code })
+                .IsUnique()
+                .HasDatabaseName("ux_billing_discount_org_code");
+        });
+
+        b.Entity<ChargeDiscount>(e =>
+        {
+            e.ToTable("billing_charge_discount");
+            e.HasKey(x => x.Id);
+            e.Property(x => x.OrganizationId).IsRequired();
+            e.Property(x => x.AccountId).IsRequired();
+            e.Property(x => x.ChargeId).IsRequired();
+            e.Property(x => x.DiscountId).IsRequired();
+            e.Property(x => x.LocationId).IsRequired();
+            e.Property(x => x.DiscountCode).HasMaxLength(40).IsRequired();
+            e.Property(x => x.DiscountName).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Kind).HasConversion<string>().HasMaxLength(20).IsRequired();
+            e.Property(x => x.Value).HasPrecision(19, 4).IsRequired();
+            e.Property(x => x.Amount).HasPrecision(19, 4).IsRequired();
+            e.Property(x => x.Level).HasConversion<string>().HasMaxLength(20).IsRequired();
+            e.Property(x => x.GroupId);
+            e.Property(x => x.Reference).HasMaxLength(100);
+            e.Property(x => x.Note).HasMaxLength(500);
+            e.Property(x => x.Stackable).IsRequired();
+            e.Property(x => x.RequiredAuthorization).IsRequired();
+            e.Property(x => x.Status).HasConversion<string>().HasMaxLength(20).IsRequired();
+            e.Property(x => x.AppliedBy).IsRequired();
+            e.Property(x => x.AppliedAt).IsRequired();
+            e.Property(x => x.RejectionReason).HasMaxLength(500);
+
+            e.HasIndex(x => new { x.OrganizationId, x.ChargeId })
+                .HasDatabaseName("ix_billing_charge_discount_org_charge");
+            e.HasIndex(x => new { x.OrganizationId, x.AccountId })
+                .HasDatabaseName("ix_billing_charge_discount_org_account");
+            e.HasIndex(x => new { x.OrganizationId, x.GroupId })
+                .HasDatabaseName("ix_billing_charge_discount_org_group");
+            // La bandeja de quien autoriza.
+            e.HasIndex(x => new { x.OrganizationId, x.Status })
+                .HasDatabaseName("ix_billing_charge_discount_org_status");
+        });
+
         b.Entity<ServiceWaiver>(e =>
         {
             e.ToTable("service_waiver");
@@ -823,6 +890,8 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
             e.Property(x => x.TaxRate).HasPrecision(7, 4).IsRequired();
             e.Property(x => x.DiscountAmount).HasPrecision(19, 4).IsRequired();
             e.Property(x => x.DiscountAuthorizedBy);
+            e.Property(x => x.DiscountPending).IsRequired().HasDefaultValue(false);
+            e.Property(x => x.MinUnitPrice).HasPrecision(19, 4);
             e.Property(x => x.Component).HasConversion<string>().HasMaxLength(20).IsRequired();
             e.Property(x => x.PerformedAt).IsRequired();
             e.Property(x => x.PerformerPractitionerId).HasMaxLength(64);
@@ -959,7 +1028,6 @@ public sealed partial class AppDbContext(DbContextOptions<AppDbContext> options)
             e.Property(x => x.BillableItemId).IsRequired();
             e.Property(x => x.Price).HasPrecision(19, 4).IsRequired();
             e.Property(x => x.MinPrice).HasPrecision(19, 4);
-            e.Property(x => x.DiscountPctMax).HasPrecision(7, 4);
             e.Property(x => x.ValidFrom).IsRequired();
             e.Property(x => x.ValidTo);
             e.Property(x => x.CreatedAt).IsRequired();

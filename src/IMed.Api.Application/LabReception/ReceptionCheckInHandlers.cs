@@ -24,7 +24,12 @@ public sealed class CheckInOrderHandler(
     private static readonly HashSet<string> ExcludedStatuses =
         new(StringComparer.OrdinalIgnoreCase) { "revoked", "entered-in-error" };
 
-    public async Task<CheckInResult?> HandleAsync(Guid orgId, string requisition, Guid userId, CancellationToken ct = default)
+    /// <param name="intoAccountId">
+    /// Cuenta donde cargar los exámenes en vez de la de la orden: la venta en caja que agrega un
+    /// examen al cobro de una cuenta del paciente (<c>CounterSaleInput.IntoAccountId</c>).
+    /// </param>
+    public async Task<CheckInResult?> HandleAsync(
+        Guid orgId, string requisition, Guid userId, Guid? intoAccountId = null, CancellationToken ct = default)
     {
         var partition = LabRouting.PartitionOf(orgId);
         var orders = (await hapi.SearchLabOrdersByRequisitionAsync(requisition, partition, ct))
@@ -86,7 +91,7 @@ public sealed class CheckInOrderHandler(
         // Último y aparte: el cargo. `CaptureLabOrderChargesHandler` no propaga excepciones, así
         // que la admisión que acaba de ocurrir no se deshace por un problema de facturación.
         var cobro = cobrables.Count > 0
-            ? await billing.HandleAsync(orgId, cobrables, locationId, ct)
+            ? await billing.HandleAsync(orgId, cobrables, locationId, intoAccountId, ct)
             : null;
 
         return new CheckInResult(

@@ -21,6 +21,11 @@ public sealed record CounterSaleProduct(Guid StockItemId, decimal Quantity = 1m)
 /// <param name="RequesterName">Médico solicitante, si el paciente trae orden. Opcional.</param>
 /// <param name="Priority">Prioridad de la orden de laboratorio (<c>routine</c> por defecto).</param>
 /// <param name="Appointments">Citas cuya consulta se cobra por adelantado (F3). Solo con modo "antes" o "mixto".</param>
+/// <param name="IntoAccountId">
+/// "+ Agregar" en un cobro: todo se carga a esa cuenta del paciente, que se está cobrando, y sale
+/// en su factura. Los exámenes igual van al laboratorio como orden; solo su cargo cambia de cuenta.
+/// Sin ella, la venta usa la cuenta de su orden (o la corriente del paciente).
+/// </param>
 public sealed record CounterSaleInput(
     string PatientFhirId,
     string? PatientName,
@@ -29,7 +34,8 @@ public sealed record CounterSaleInput(
     string? RequesterName = null,
     string? Priority = null,
     IReadOnlyList<string>? Appointments = null,
-    IReadOnlyList<CounterSaleProduct>? Products = null);
+    IReadOnlyList<CounterSaleProduct>? Products = null,
+    Guid? IntoAccountId = null);
 
 /// <summary>Las consultas agendadas de un paciente que se pueden cobrar por adelantado.</summary>
 /// <param name="Enabled">El modo de cobro lo permite ("antes" o "mixto").</param>
@@ -330,6 +336,22 @@ public sealed class CounterSaleHandler(
             throw new ArgumentException("Agregá al menos un examen, un procedimiento, una consulta o un producto.", nameof(input));
         }
 
+        // Agregar a un cobro: la cuenta tiene que ser de este paciente y seguir abierta. Se valida
+        // antes de crear nada, para no dejar una orden suelta en el laboratorio.
+        if (input.IntoAccountId is { } destinoId)
+        {
+            var destino = await accounts.GetAccountAsync(organizationId, destinoId, ct)
+                ?? throw new ArgumentException("La cuenta a la que se agrega no existe.", nameof(input));
+            if (destino.PatientFhirId != input.PatientFhirId.Trim())
+            {
+                throw new ArgumentException("La cuenta a la que se agrega es de otro paciente.", nameof(input));
+            }
+            if (!destino.AcceptsCharges)
+            {
+                throw new ArgumentException("La cuenta a la que se agrega ya no acepta cargos.", nameof(input));
+            }
+        }
+
         // Los productos se validan antes de crear nada: de venta libre, con precio, en caja mixta.
         // La existencia la vuelve a exigir la venta al descontar: si falta, la orden ya creada
         // queda pendiente en la cola, como cualquier orden sin cobrar.
@@ -403,12 +425,23 @@ public sealed class CounterSaleHandler(
             var orden = await createOrder.HandleAsync(new CreateExternalOrderMultiCommand(
                 organizationId, input.PatientFhirId.Trim(), input.RequesterName, null, null,
                 input.Priority, null, null, "Vendida en caja", examenes, userId), ct);
-            await checkIn.HandleAsync(organizationId, orden.Requisition, userId, ct);
-            var cuenta = await accounts.FindByOriginAsync(organizationId, BillingAccountOrigin.LabOrder, orden.Requisition, ct)
-                ?? throw new InvalidOperationException("La orden se creó pero no abrió su cuenta. Revisá la recepción del laboratorio.");
-            cuentaId = cuenta.Id;
+            await checkIn.HandleAsync(organizationId, orden.Requisition, userId, input.IntoAccountId, ct);
+            if (input.IntoAccountId is { } destino)
+            {
+                cuentaId = destino;
+            }
+            else
+            {
+                var cuenta = await accounts.FindByOriginAsync(organizationId, BillingAccountOrigin.LabOrder, orden.Requisition, ct)
+                    ?? throw new InvalidOperationException("La orden se creó pero no abrió su cuenta. Revisá la recepción del laboratorio.");
+                cuentaId = cuenta.Id;
+            }
             requisicion = orden.Requisition;
             ordenes = orden.ServiceRequestIds;
+        }
+        else if (input.IntoAccountId is { } destino)
+        {
+            cuentaId = destino;
         }
         else
         {

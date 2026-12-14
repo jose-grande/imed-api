@@ -41,8 +41,13 @@ public sealed class CaptureLabOrderChargesHandler(
         string? Requisition = null);
 
     /// <param name="locationId">Sede donde se admitieron las órdenes: ahí se presta el servicio (FAC-9).</param>
+    /// <param name="intoAccountId">
+    /// Cuenta donde cargar, en vez de la de la orden: el examen se agregó en caja al cobro de una
+    /// cuenta del paciente y se cobra con ella.
+    /// </param>
     public async Task<LabChargeSummary> HandleAsync(
-        Guid orgId, IReadOnlyList<LabOrderCharge> orders, Guid? locationId = null, CancellationToken ct = default)
+        Guid orgId, IReadOnlyList<LabOrderCharge> orders, Guid? locationId = null,
+        Guid? intoAccountId = null, CancellationToken ct = default)
     {
         var capturados = 0;
         var yaCobrados = 0;
@@ -59,7 +64,7 @@ public sealed class CaptureLabOrderChargesHandler(
                     continue;
                 }
 
-                var cuenta = await ResolverCuentaAsync(orgId, orden, ct);
+                var cuenta = intoAccountId ?? await ResolverCuentaAsync(orgId, orden, ct);
                 if (cuenta is null)
                 {
                     sinPrecio.Add(orden.Display);

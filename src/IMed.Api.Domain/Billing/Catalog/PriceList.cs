@@ -163,11 +163,11 @@ public sealed class PriceListItem
 
     public decimal Price { get; private set; }
 
-    /// <summary>Piso de descuento. Null = sin piso declarado.</summary>
+    /// <summary>
+    /// Piso: el precio mínimo por unidad al que puede quedar la línea después de los descuentos.
+    /// Null = sin piso declarado. Ningún descuento lo pasa, ni con autorización.
+    /// </summary>
     public decimal? MinPrice { get; private set; }
-
-    /// <summary>Descuento máximo en porcentaje. Null = sin tope propio de la línea.</summary>
-    public decimal? DiscountPctMax { get; private set; }
 
     public DateOnly ValidFrom { get; private set; }
     public DateOnly? ValidTo { get; private set; }
@@ -184,7 +184,6 @@ public sealed class PriceListItem
         DateOnly validFrom,
         DateOnly? validTo = null,
         decimal? minPrice = null,
-        decimal? discountPctMax = null,
         TimeProvider? timeProvider = null)
     {
         if (price < 0)
@@ -203,10 +202,6 @@ public sealed class PriceListItem
                     "El piso de descuento no puede ser mayor que el precio.", nameof(minPrice));
             }
         }
-        if (discountPctMax is { } pct && (pct < 0 || pct > 100))
-        {
-            throw new ArgumentOutOfRangeException(nameof(discountPctMax), "El tope va de 0 a 100.");
-        }
         if (validTo is { } end && end < validFrom)
         {
             throw new ArgumentException("La vigencia termina antes de empezar.", nameof(validTo));
@@ -221,7 +216,6 @@ public sealed class PriceListItem
             BillableItemId = billableItemId,
             Price = price,
             MinPrice = minPrice,
-            DiscountPctMax = discountPctMax,
             ValidFrom = validFrom,
             ValidTo = validTo,
             CreatedAt = now,
@@ -250,14 +244,13 @@ public sealed class PriceListItem
     /// (un cero de más); lo ya cobrado no cambia porque cada cargo guarda su precio.
     /// </summary>
     public void Correct(
-        decimal price, decimal? minPrice, decimal? discountPctMax, DateOnly? validTo,
+        decimal price, decimal? minPrice, DateOnly? validTo,
         TimeProvider? timeProvider = null)
     {
         var molde = Create(OrganizationId, PriceListId, BillableItemId, price, ValidFrom, validTo,
-            minPrice, discountPctMax, timeProvider);
+            minPrice, timeProvider);
         Price = molde.Price;
         MinPrice = molde.MinPrice;
-        DiscountPctMax = molde.DiscountPctMax;
         ValidTo = molde.ValidTo;
         UpdatedAt = molde.UpdatedAt;
     }

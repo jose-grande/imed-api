@@ -29,7 +29,9 @@ public sealed record ChargeDto(
     string? Reason,
     DateTimeOffset PerformedAt,
     Guid LocationId,
-    bool PricePending = false);
+    bool PricePending = false,
+    bool DiscountPending = false,
+    decimal? MinUnitPrice = null);
 
 /// <summary>
 /// Qué pasó al intentar capturar un cargo.
@@ -56,7 +58,7 @@ public static class ChargeMapper
             c.PriceSource.ToString(), priceListName, c.DiscountAmount, c.DiscountAuthorizedBy,
             c.TaxRate, c.NetAmount, c.TaxAmount, c.Total, c.Status.ToString(),
             c.SourceKind.ToString(), c.SourceId, c.SourceFhirRef, c.Reason, c.PerformedAt, c.LocationId,
-            c.PricePending);
+            c.PricePending, c.DiscountPending, c.MinUnitPrice);
 }
 
 public sealed record CaptureChargeCommand(
@@ -66,9 +68,7 @@ public sealed record CaptureChargeCommand(
     ChargeSourceKind SourceKind,
     string SourceId,
     decimal Quantity = 1m,
-    decimal DiscountAmount = 0m,
     Guid? RequestedByUserId = null,
-    Guid? DiscountAuthorizedBy = null,
     DateTimeOffset? PerformedAt = null,
     string? PerformerPractitionerId = null,
     string? SourceFhirRef = null,
@@ -92,7 +92,6 @@ public sealed class CaptureChargeHandler(
     IBillingAccountRepository accounts,
     IBillingCatalogRepository catalog,
     IFiscalRepository fiscal,
-    IAuthorizationLimitRepository limits,
     IClinicClock clock,
     ResolveActiveLocationHandler activeLocation)
 {
@@ -142,24 +141,11 @@ public sealed class CaptureChargeHandler(
 
         // Sin precio (D1): el cargo entra —el servicio se prestó— y espera a que alguien fije el
         // precio. No se resuelve contra tarifarios: el precio base es la decisión que falta.
+        // Los descuentos no entran acá: se aplican después, desde el catálogo de descuentos, con
+        // sus reglas y su autorización (ApplyLineDiscountHandler).
         if (item.PricePending)
         {
-            if (cmd.DiscountAmount > 0)
-            {
-                return ChargeCaptureResult.Reject(
-                    $"{item.Name} todavía no tiene precio: no se le puede aplicar descuento.");
-            }
-            precio = new ResolvedPrice(0m, PriceSource.ItemDefault, null, null, null, null);
-        }
-
-        // ── Descuento: tope del usuario y piso del tarifario ──
-        if (cmd.DiscountAmount > 0)
-        {
-            var rechazo = await ValidarDescuentoAsync(cmd, precio, today, ct);
-            if (rechazo is not null)
-            {
-                return ChargeCaptureResult.Reject(rechazo);
-            }
+            precio = new ResolvedPrice(0m, PriceSource.ItemDefault, null, null, null);
         }
 
         var cargo = BillingCharge.Capture(
@@ -167,15 +153,14 @@ public sealed class CaptureChargeHandler(
             cmd.Quantity, precio.Price, precio.Source, tributo.Id, tributo.Rate,
             cmd.SourceKind, cmd.SourceId,
             priceListId: precio.PriceListId,
-            discountAmount: cmd.DiscountAmount,
-            discountAuthorizedBy: cmd.DiscountAuthorizedBy,
             component: item.Component,
             performedAt: cmd.PerformedAt,
             performerPractitionerId: cmd.PerformerPractitionerId,
             sourceFhirRef: cmd.SourceFhirRef,
             reason: cmd.Reason,
             locationId: sede,
-            pricePending: item.PricePending);
+            pricePending: item.PricePending,
+            minUnitPrice: precio.MinPrice);
 
         // Segunda capa: la base decide si dos caminos llegaron a la vez.
         if (await accounts.TryAddChargeAsync(cargo, ct))
@@ -189,59 +174,28 @@ public sealed class CaptureChargeHandler(
             ? ChargeCaptureResult.Duplicate(ChargeMapper.ToDto(ganador))
             : ChargeCaptureResult.Reject("No se pudo capturar el cargo.");
     }
-
-    /// <summary>
-    /// El descuento se valida contra dos cosas distintas: el <b>piso</b> del tarifario —que
-    /// protege el margen— y el <b>tope del usuario</b> —que protege la caja—. Superar el tope no
-    /// bloquea si alguien lo autorizó; superar el piso sí, porque el piso no es negociable por
-    /// nivel jerárquico.
-    /// </summary>
-    private async Task<string?> ValidarDescuentoAsync(
-        CaptureChargeCommand cmd, ResolvedPrice precio, DateOnly today, CancellationToken ct)
-    {
-        var bruto = cmd.Quantity * precio.Price;
-        var neto = bruto - cmd.DiscountAmount;
-
-        if (precio.MinPrice is { } piso && neto < piso * cmd.Quantity)
-        {
-            return $"El descuento deja la línea por debajo del piso del tarifario (L {piso:N2} por unidad).";
-        }
-
-        if (precio.DiscountPctMax is { } topeLinea)
-        {
-            var pct = bruto == 0 ? 0 : cmd.DiscountAmount / bruto * 100m;
-            if (pct > topeLinea)
-            {
-                return $"El descuento supera el máximo de este ítem ({topeLinea:N2}%).";
-            }
-        }
-
-        if (cmd.DiscountAuthorizedBy is not null || cmd.RequestedByUserId is null)
-        {
-            // Ya viene autorizado, o no sabemos quién pide (camino automático, sin descuento
-            // manual de por medio): no hay tope de usuario que aplicar.
-            return null;
-        }
-
-        var tope = await limits.FindEffectiveAsync(
-            cmd.OrganizationId, cmd.RequestedByUserId.Value,
-            AuthorizationLimitKind.DiscountAmount, today, ct);
-
-        if (tope is null || cmd.DiscountAmount <= tope.Value)
-        {
-            return null;
-        }
-
-        return tope.RequiresApprovalAbove
-            ? $"El descuento de L {cmd.DiscountAmount:N2} supera tu tope de L {tope.Value:N2}: requiere autorización de un supervisor."
-            : $"El descuento de L {cmd.DiscountAmount:N2} supera tu tope de L {tope.Value:N2}.";
-    }
 }
 
-public sealed class ReverseChargeHandler(IBillingAccountRepository accounts)
+/// <summary>Qué hace reversar este cargo, para avisarlo antes de confirmar.</summary>
+/// <param name="CancelsLabOrder">Es un examen sin muestra: su orden de laboratorio se anula con él.</param>
+/// <param name="Message">Lo que se le dice al cajero; null si es un cargo cualquiera.</param>
+public sealed record ReversePreviewDto(bool CancelsLabOrder, string? Message);
+
+/// <summary>
+/// Reversa un cargo capturado (no facturado).
+///
+/// <para><b>Si es un examen de laboratorio</b>, la orden va con el cargo: mientras no tenga
+/// muestra, reversar el cargo anula también la orden, con el mismo motivo, para que no quede en
+/// las colas del laboratorio un examen que nadie va a pagar. Con muestra tomada o resultados solo
+/// se reversa el cargo (una cortesía, por ejemplo) y la orden sigue su curso.</para>
+/// </summary>
+public sealed class ReverseChargeHandler(
+    IBillingAccountRepository accounts, IHapiFhirClient hapi, LabOrders.LabOrderCancellation labCancel)
 {
+    /// <param name="userId">Quién reversa: queda como autor de la anulación de la orden, si la hay.</param>
     public async Task<ChargeDto?> HandleAsync(
-        Guid orgId, Guid chargeId, string reason, LocationScope? scope = null, CancellationToken ct = default)
+        Guid orgId, Guid chargeId, string reason, LocationScope? scope = null,
+        Guid? userId = null, CancellationToken ct = default)
     {
         var cargo = await accounts.GetChargeForUpdateAsync(orgId, chargeId, ct);
         if (cargo is null)
@@ -250,8 +204,52 @@ public sealed class ReverseChargeHandler(IBillingAccountRepository accounts)
         }
         scope?.EnsureAllows(cargo.LocationId, "reversar este cargo");
 
+        if (cargo.Status == ChargeStatus.Captured && userId is { } user
+            && await OrdenAnulableAsync(orgId, cargo, ct) is { } orden)
+        {
+            // Anular la orden reversa sus cargos, este incluido.
+            await labCancel.CancelOneAsync(orgId, user, orden.Id, reason.Trim(), LabOrders.LabOrderCancellation.FromCashier, ct);
+            return ChargeMapper.ToDto(await accounts.GetChargeForUpdateAsync(orgId, chargeId, ct) ?? cargo);
+        }
+
         cargo.Reverse(reason);
         await accounts.UpdateChargeAsync(cargo, ct);
         return ChargeMapper.ToDto(cargo);
+    }
+
+    /// <summary>Lo que va a pasar al reversar: el portal lo muestra antes de pedir el motivo.</summary>
+    public async Task<ReversePreviewDto?> PreviewAsync(Guid orgId, Guid chargeId, CancellationToken ct = default)
+    {
+        var cargo = await accounts.GetChargeForUpdateAsync(orgId, chargeId, ct);
+        if (cargo is null)
+        {
+            return null;
+        }
+        if (cargo.SourceKind != ChargeSourceKind.LabOrder)
+        {
+            return new ReversePreviewDto(false, null);
+        }
+        var orden = await hapi.GetLabOrderAsync(cargo.SourceId, $"org-{orgId}", ct);
+        if (orden is null || orden.Status is "revoked" or "entered-in-error")
+        {
+            return new ReversePreviewDto(false, null);
+        }
+        return await labCancel.BlockerAsync(orgId, orden, ct) is { } bloqueo
+            ? new ReversePreviewDto(false, $"{bloqueo} Solo se reversa el cargo: la orden sigue en el laboratorio.")
+            : new ReversePreviewDto(true, "Todavía no tiene muestra: al reversar el cargo también se anula la orden de laboratorio.");
+    }
+
+    private async Task<LabOrderSnapshot?> OrdenAnulableAsync(Guid orgId, BillingCharge cargo, CancellationToken ct)
+    {
+        if (cargo.SourceKind != ChargeSourceKind.LabOrder)
+        {
+            return null;
+        }
+        var orden = await hapi.GetLabOrderAsync(cargo.SourceId, $"org-{orgId}", ct);
+        if (orden is null || orden.Status is "revoked" or "entered-in-error")
+        {
+            return null;
+        }
+        return await labCancel.BlockerAsync(orgId, orden, ct) is null ? orden : null;
     }
 }

@@ -520,9 +520,12 @@ public sealed record ExceptionRowDto(
     Guid? AuthorizedBy,
     string? Reason);
 
+/// <summary>Cuánto se descontó con cada descuento del catálogo en el rango.</summary>
+public sealed record DiscountSummaryDto(string Name, int Count, decimal Total);
+
 /// <summary>
-/// Todo lo que salió del camino normal (FAC-8): cargos tecleados a mano, descuentos que alguien
-/// tuvo que autorizar, servicios dados sin cobrar, arqueos que no cuadraron y consultas cobradas
+/// Todo lo que salió del camino normal (FAC-8): cargos tecleados a mano, descuentos dados (con
+/// quién los aplicó y, si lo pedían, quién los autorizó), servicios dados sin cobrar, arqueos que no cuadraron y consultas cobradas
 /// por adelantado cuya cita se canceló.
 ///
 /// <para>Van juntos y no en cuatro reportes porque la pregunta del dueño es una sola: <i>"¿qué
@@ -537,7 +540,11 @@ public sealed record ExceptionReportDto(
     int AuthorizedDiscounts,
     int WaivedServices,
     int CashDifferences,
-    int CancelledPrepaidAppointments);
+    int CancelledPrepaidAppointments,
+    int Discounts = 0,
+    decimal DiscountTotal = 0m,
+    IReadOnlyList<DiscountSummaryDto>? DiscountsByType = null,
+    int CancelledPaidLabOrders = 0);
 
 public sealed class GetExceptionReportHandler(
     IFiscalReportRepository repo, IServiceWaiverRepository waivers,
@@ -568,14 +575,27 @@ public sealed class GetExceptionReportHandler(
                 RequestedBy: null, AuthorizedBy: null, c.Reason));
         }
 
-        var descuentos = await repo.ListAuthorizedDiscountsAsync(orgId, desde, hasta, ct);
-        foreach (var c in descuentos)
+        // Un descuento a la factura es un renglón, con el total de sus líneas.
+        var descuentos = (await repo.ListGrantedDiscountsAsync(orgId, desde, hasta, ct))
+            .GroupBy(d => d.GroupId ?? d.Id)
+            .Select(g => (Primero: g.First(), Lineas: g.Count(), Total: g.Sum(x => x.Amount)))
+            .ToList();
+        foreach (var (d, lineas, total) in descuentos)
         {
+            var sobre = d.GroupId is null
+                ? $"«{d.ChargeDescription}»"
+                : $"la factura ({lineas} {(lineas == 1 ? "línea" : "líneas")})";
+            var detalle = string.Join(" · ", new[] { d.Reference, d.Note }.Where(x => !string.IsNullOrWhiteSpace(x)));
             filas.Add(new ExceptionRowDto(
-                "AuthorizedDiscount", c.CreatedAt,
-                $"Descuento sobre «{c.DescriptionSnapshot}»", c.DiscountAmount,
-                RequestedBy: null, c.DiscountAuthorizedBy, c.Reason));
+                "Discount", d.AppliedAt,
+                d.DiscountName is { } nombre ? $"{nombre} sobre {sobre}" : $"Descuento sobre {sobre} (anterior al catálogo)",
+                total, d.AppliedBy, d.AuthorizedBy, detalle.Length == 0 ? null : detalle));
         }
+        var porTipo = descuentos
+            .GroupBy(d => d.Primero.DiscountName ?? "Anteriores al catálogo")
+            .Select(g => new DiscountSummaryDto(g.Key, g.Count(), g.Sum(x => x.Total)))
+            .OrderByDescending(x => x.Total)
+            .ToList();
 
         var exonerados = await waivers.ListAsync(orgId, desde, hasta, ct);
         foreach (var w in exonerados)
@@ -605,10 +625,26 @@ public sealed class GetExceptionReportHandler(
         var citasMuertas = await CitasPagadasCanceladasAsync(orgId, desde, hasta, ct);
         filas.AddRange(citasMuertas);
 
+        // Exámenes pagados que el laboratorio anuló: el dinero se devuelve con nota de crédito.
+        var examenesAnulados = await repo.ListPaidCancelledLabOrdersAsync(orgId, hasta, ct);
+        foreach (var x in examenesAnulados)
+        {
+            filas.Add(new ExceptionRowDto(
+                "CancelledPaidLabOrder", x.CancelledAt,
+                $"«{x.Description}» pagado en caja, pero el laboratorio anuló la orden",
+                x.Total, RequestedBy: null, AuthorizedBy: x.CancelledBy,
+                $"Devolver con nota de crédito.{(string.IsNullOrWhiteSpace(x.Reason) ? "" : $" Motivo: {x.Reason}")}"));
+        }
+
         return new ExceptionReportDto(
             desde, hasta,
             filas.OrderByDescending(f => f.OccurredAt).ToList(),
-            manuales.Count, descuentos.Count, exonerados.Count, descuadres.Count, citasMuertas.Count);
+            manuales.Count, descuentos.Count(d => d.Primero.AuthorizedBy is not null), exonerados.Count,
+            descuadres.Count, citasMuertas.Count,
+            Discounts: descuentos.Count,
+            DiscountTotal: descuentos.Sum(d => d.Total),
+            DiscountsByType: porTipo,
+            CancelledPaidLabOrders: examenesAnulados.Count);
     }
 
     /// <summary>

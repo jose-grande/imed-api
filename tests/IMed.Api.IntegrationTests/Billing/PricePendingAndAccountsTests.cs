@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using System.Net;
 using System.Net.Http.Json;
 using FluentAssertions;
+using IMed.Api.Application.Authorization;
 using IMed.Api.Application.Billing;
 using IMed.Api.Domain.Billing.Accounts;
 using IMed.Api.Domain.Billing.Catalog;
@@ -224,10 +225,16 @@ public sealed class PricePendingAndAccountsTests(ImedApiFixture fixture) : IAsyn
 
         var r = await sp.GetRequiredService<CaptureChargeHandler>().HandleAsync(
             new CaptureChargeCommand(e.OrgId, cuenta, item.Id, ChargeSourceKind.Encounter, "enc-sp-2",
-                DiscountAmount: 10m, LocationId: e.LocationId));
+                LocationId: e.LocationId));
+        r.Succeeded.Should().BeTrue(r.Rejected);
 
-        r.Succeeded.Should().BeFalse();
-        r.Rejected.Should().Contain("todavía no tiene precio");
+        var descuento = await sp.GetRequiredService<SaveDiscountHandler>().HandleAsync(new SaveDiscountCommand(
+            e.OrgId, null, "D10", "Diez", "Amount", "Fixed", 10m, false, "Line", false,
+            null, null, null, null, null, null));
+        var aplicar = () => sp.GetRequiredService<ApplyLineDiscountHandler>().HandleAsync(new ApplyLineDiscountCommand(
+            e.OrgId, r.Charge!.Id, descuento.Id, null, null, null, Guid.NewGuid(), LocationScope.None));
+
+        await aplicar.Should().ThrowAsync<InvalidOperationException>().WithMessage("*todavía no tiene precio*");
     }
 
     // ── La cuenta de cada acto ────────────────────────────────────────────

@@ -7,15 +7,13 @@ namespace IMed.Api.Domain.Billing.Catalog;
 /// <param name="Source">De qué escalón salió.</param>
 /// <param name="PriceListId">Tarifario que ganó, o null si fue el precio base del ítem.</param>
 /// <param name="PriceListName">Nombre del tarifario, para poder decirlo en pantalla.</param>
-/// <param name="MinPrice">Piso de descuento que aplica a este precio.</param>
-/// <param name="DiscountPctMax">Tope de descuento propio de la línea.</param>
+/// <param name="MinPrice">Piso: precio mínimo por unidad después de los descuentos.</param>
 public sealed record ResolvedPrice(
     decimal Price,
     PriceSource Source,
     Guid? PriceListId,
     string? PriceListName,
-    decimal? MinPrice,
-    decimal? DiscountPctMax)
+    decimal? MinPrice)
 {
     /// <summary>
     /// Explicación en una línea, para mostrarla al lado del precio.
@@ -122,7 +120,7 @@ public static class PriceResolver
         if (elegible is null)
         {
             return new ResolvedPrice(
-                item.DefaultPrice, PriceSource.ItemDefault, null, null, null, null);
+                item.DefaultPrice, PriceSource.ItemDefault, null, null, null);
         }
 
         return new ResolvedPrice(
@@ -130,7 +128,6 @@ public static class PriceResolver
             SourceOf(elegible.List.Kind),
             elegible.List.Id,
             elegible.List.Name,
-            elegible.Item.MinPrice,
-            elegible.Item.DiscountPctMax);
+            elegible.Item.MinPrice);
     }
 }

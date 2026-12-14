@@ -109,6 +109,12 @@ public sealed class AccountCheckoutHandler(
             bloqueo = $"{string.Join(", ", sinPrecio)} todavía no tiene precio. " +
                       "El jefe administrativo lo fija en Facturación → Catálogo de cobrables → Sin precio.";
         }
+        else if (porFacturar.Where(c => c.DiscountPending).Select(c => c.Description).Distinct().ToList()
+                 is { Count: > 0 } porAutorizar)
+        {
+            bloqueo = $"El descuento de {string.Join(", ", porAutorizar)} espera autorización. " +
+                      "Quien autoriza descuentos lo aprueba o lo rechaza; también se puede quitar.";
+        }
 
         var (cajaNombre, bloqueoCobro) = await CashStateAsync(organizationId, userId, ct);
         var parte = await parties.GetAsync(organizationId, estado.Account.PartyId, ct);

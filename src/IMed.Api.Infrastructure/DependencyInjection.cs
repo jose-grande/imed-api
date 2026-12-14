@@ -311,6 +311,7 @@ public static class DependencyInjection
         services.AddScoped<ICashRepository, CashRepository>();
         services.AddScoped<IPaymentTerminalRepository, PaymentTerminalRepository>();
         services.AddScoped<IServiceWaiverRepository, ServiceWaiverRepository>();
+        services.AddScoped<IDiscountRepository, DiscountRepository>();
         services.AddScoped<IFiscalReportRepository, FiscalReportRepository>();
         services.AddSingleton<IFiscalAdapter, HondurasSarAdapter>();
         services.AddSingleton<IFiscalAdapterResolver, FiscalAdapterResolver>();
@@ -542,6 +543,16 @@ public static class DependencyInjection
         services.AddScoped<GetAccountStatementHandler>();
         services.AddScoped<CaptureChargeHandler>();
         services.AddScoped<ReverseChargeHandler>();
+
+        // Descuentos: catálogo de la organización y descuentos aplicados.
+        services.AddScoped<ListDiscountsHandler>();
+        services.AddScoped<SaveDiscountHandler>();
+        services.AddScoped<ApplyLineDiscountHandler>();
+        services.AddScoped<ApplyInvoiceDiscountHandler>();
+        services.AddScoped<RemoveChargeDiscountHandler>();
+        services.AddScoped<DecideChargeDiscountHandler>();
+        services.AddScoped<ListAccountDiscountsHandler>();
+        services.AddScoped<ListPendingDiscountsHandler>();
         services.AddScoped<CaptureLabOrderChargesHandler>();
 
         // Factura y timbrado (FAC-5).
@@ -588,6 +599,7 @@ public static class DependencyInjection
         services.AddScoped<GetDocumentLedgerHandler>();
         services.AddScoped<GetExceptionReportHandler>();
         services.AddScoped<CheckInOrderHandler>();
+        services.AddScoped<IMed.Api.Application.LabOrders.LabOrderCancellation>();
         services.AddScoped<ReferOrderExternalHandler>();
         services.AddScoped<ReceiveRequisitionHandler>();
         services.AddScoped<GetPendingOrdersHandler>();

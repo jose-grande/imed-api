@@ -207,6 +207,18 @@ public sealed class IssueInvoiceHandler(
                 "El jefe administrativo lo fija en Catálogo de cobrables → Sin precio.");
         }
 
+        // Un descuento por autorizar deja la línea sin monto definitivo: no se factura hasta que
+        // alguien lo autorice o lo rechace.
+        var porAutorizar = propios.Where(c => c.DiscountPending).ToList();
+        if (porAutorizar.Count > 0)
+        {
+            var nombres = string.Join(", ", porAutorizar.Select(c => c.DescriptionSnapshot).Distinct());
+            return IssueInvoiceResult.Reject(
+                "descuento_por_autorizar",
+                $"No se puede facturar: el descuento de {nombres} espera autorización. " +
+                "Quien autoriza descuentos lo aprueba o lo rechaza; también se puede quitar.");
+        }
+
         // ── Régimen y adaptador ──
         var regimen = await fiscal.GetActiveRegimeAsync(cmd.OrganizationId, today, ct);
         if (regimen is null)

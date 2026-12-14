@@ -32,7 +32,6 @@ public sealed record PricedItemDto(
     Guid? PriceListId,
     string? PriceListName,
     decimal? MinPrice,
-    decimal? DiscountPctMax,
     string Explanation);
 
 public static class BillableItemMapper
@@ -147,7 +146,6 @@ public sealed class ResolvePriceHandler(
             resuelto.PriceListId,
             resuelto.PriceListName,
             resuelto.MinPrice,
-            resuelto.DiscountPctMax,
             item.PricePending
                 ? "Sin precio: el jefe administrativo tiene que fijarlo antes de facturar."
                 : resuelto.Explain());
@@ -259,7 +257,6 @@ public sealed record PriceListItemDto(
     string BillableItemName,
     decimal Price,
     decimal? MinPrice,
-    decimal? DiscountPctMax,
     DateOnly ValidFrom,
     DateOnly? ValidTo,
     bool InEffect);
@@ -382,7 +379,7 @@ public sealed class ListPriceListItemsHandler(IBillingCatalogRepository repo, IC
             return new PriceListItemDto(
                 p.Id, p.BillableItemId,
                 item?.Code ?? "(?)", item?.Name ?? "(cobrable eliminado)",
-                p.Price, p.MinPrice, p.DiscountPctMax,
+                p.Price, p.MinPrice,
                 p.ValidFrom, p.ValidTo, p.IsInEffectOn(today));
         }).ToList();
     }
@@ -396,7 +393,6 @@ public sealed record SetPriceCommand(
     DateOnly? ValidFrom,
     DateOnly? ValidTo,
     decimal? MinPrice,
-    decimal? DiscountPctMax,
     LocationScope? Scope = null);
 
 /// <summary>
@@ -432,14 +428,14 @@ public sealed class SetPriceHandler(IBillingCatalogRepository repo, IClinicClock
         PriceListItem precio;
         if (mismoDia is not null)
         {
-            mismoDia.Correct(cmd.Price, cmd.MinPrice, cmd.DiscountPctMax, cmd.ValidTo);
+            mismoDia.Correct(cmd.Price, cmd.MinPrice, cmd.ValidTo);
             precio = mismoDia;
         }
         else
         {
             precio = nuevo = PriceListItem.Create(
                 cmd.OrganizationId, cmd.PriceListId, cmd.BillableItemId, cmd.Price,
-                desde, cmd.ValidTo, cmd.MinPrice, cmd.DiscountPctMax);
+                desde, cmd.ValidTo, cmd.MinPrice);
         }
         foreach (var anterior in existentes.Where(p => p != mismoDia))
         {
@@ -449,7 +445,7 @@ public sealed class SetPriceHandler(IBillingCatalogRepository repo, IClinicClock
 
         return new PriceListItemDto(
             precio.Id, item.Id, item.Code, item.Name, precio.Price,
-            precio.MinPrice, precio.DiscountPctMax, precio.ValidFrom, precio.ValidTo,
+            precio.MinPrice, precio.ValidFrom, precio.ValidTo,
             InEffect: precio.IsInEffectOn(today));
     }
 }

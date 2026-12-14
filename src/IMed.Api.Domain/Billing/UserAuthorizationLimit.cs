@@ -3,10 +3,13 @@ namespace IMed.Api.Domain.Billing;
 /// <summary>Sobre qué se pone el tope.</summary>
 public enum AuthorizationLimitKind
 {
-    /// <summary>Monto máximo de descuento en una venta.</summary>
+    /// <summary>
+    /// Retirado: los descuentos se controlan desde su catálogo (valor máximo y autorización). Se
+    /// conserva para leer filas viejas; nadie lo consulta.
+    /// </summary>
     DiscountAmount = 0,
 
-    /// <summary>Porcentaje máximo de descuento en una venta.</summary>
+    /// <summary>Retirado, igual que <see cref="DiscountAmount"/>.</summary>
     DiscountPercent = 1,
 
     /// <summary>Monto máximo de un ajuste de inventario (U2).</summary>

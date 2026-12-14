@@ -215,7 +215,7 @@ public static class BillingCatalogEndpoints
         PricingRun(principal, scopes, ct: ct, action: async (orgId, alcance) => Results.Ok(await handler.HandleAsync(
             new SetPriceCommand(
                 orgId, priceListId, request.BillableItemId, request.Price,
-                request.ValidFrom, request.ValidTo, request.MinPrice, request.DiscountPctMax, alcance), ct)));
+                request.ValidFrom, request.ValidTo, request.MinPrice, alcance), ct)));
 
     private static Task<IResult> UpdatePriceListAsync(
         Guid priceListId, UpdatePriceListRequest request, ClaimsPrincipal principal,
@@ -247,7 +247,7 @@ public static class BillingCatalogEndpoints
         PricingRun(principal, scopes, ct: ct, action: async (orgId, alcance) => Results.Ok(await handler.HandleAsync(
             new SetPriceCommand(
                 orgId, priceListId, billableItemId, request.Price,
-                request.ValidFrom, null, request.MinPrice, null, alcance), ct)));
+                request.ValidFrom, null, request.MinPrice, alcance), ct)));
 
     private static Task<IResult> RemovePriceAsync(
         Guid priceListId, Guid billableItemId, ClaimsPrincipal principal,
@@ -359,5 +359,4 @@ public sealed record SetPriceRequest(
     decimal Price,
     DateOnly? ValidFrom,
     DateOnly? ValidTo,
-    decimal? MinPrice,
-    decimal? DiscountPctMax);
+    decimal? MinPrice);
