@@ -197,7 +197,9 @@ public sealed class OverTheCounterSaleHandler(
         {
             pago = await CobrarAsync(organizationId, userId, factura, input.Tenders!, ct);
         }
-        return await ResultadoAsync(hecha, alreadyProcessed: false, rechazo, pago, ct, factura);
+        // Si se cobró, la factura en mano es la de antes del pago (saldo completo): se vuelve a leer,
+        // como en CollectAsync. Si no, la pantalla dice "por cobrar" y ofrece cobrar otra vez.
+        return await ResultadoAsync(hecha, alreadyProcessed: false, rechazo, pago, ct, pago is null ? factura : null);
     }
 
     /// <summary>
