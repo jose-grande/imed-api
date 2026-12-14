@@ -2945,6 +2945,17 @@ public sealed class HapiFhirClient(
         var payload = new Dictionary<string, object?>
         {
             ["resourceType"] = "DiagnosticReport",
+            // Narrativa propia: HAPI (R5, narrative_enabled) la genera con Thymeleaf cuando falta, y
+            // su plantilla de DiagnosticReport no sabe pintar `conclusion` (markdown en R5): con
+            // conclusión, el alta fallaba con HAPI-0389 y el informe no se guardaba. Con `text`
+            // presente HAPI no genera nada, y un PATCH posterior de la conclusión tampoco.
+            ["text"] = new
+            {
+                status = "generated",
+                div = "<div xmlns=\"http://www.w3.org/1999/xhtml\">"
+                    + System.Net.WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(request.CodeText) ? "Informe de laboratorio" : request.CodeText)
+                    + "</div>",
+            },
             ["status"] = request.Status,
             ["category"] = new object[]
             {

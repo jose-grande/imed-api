@@ -364,6 +364,13 @@ public static class DependencyInjection
             client.BaseAddress = new Uri(opts.BaseUrl.TrimEnd('/') + "/");
             client.Timeout = TimeSpan.FromSeconds(15);
             client.DefaultRequestHeaders.Add("Accept", "application/fhir+json");
+            // Toda lectura a HAPI, fresca: el API escribe y vuelve a leer enseguida (resultados que
+            // el médico abre recién liberados, órdenes que se promueven al cerrar la consulta). Si un
+            // HAPI corre con `reuse_cached_search_results_millis` por defecto (60 s), una búsqueda
+            // repetida devolvía lo de antes de escribir. application.yaml lo apaga; esto es para que
+            // un servidor mal configurado no pueda servir datos clínicos viejos.
+            client.DefaultRequestHeaders.CacheControl =
+                new System.Net.Http.Headers.CacheControlHeaderValue { NoCache = true };
         });
 
         return services;

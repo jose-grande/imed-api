@@ -1,3 +1,4 @@
+using System.Text.Json.Serialization;
 using IMed.Api.Application.Abstractions;
 using IMed.Api.Application.Locations;
 using IMed.Api.Domain.Catalogs.Lab;
@@ -232,6 +233,9 @@ public sealed record TechnicalReceptionSampleDto(
     IReadOnlyList<string> Tests);
 
 /// <summary>Qué se puede hacer con la muestra que se acaba de escanear.</summary>
+/// <remarks>Viaja como texto ("Ready", "NotFound"…): el portal compara por nombre. Como número,
+/// ningún escaneo abría la muestra y todos los avisos salían con el título genérico.</remarks>
+[JsonConverter(typeof(JsonStringEnumConverter<ScanOutcome>))]
 public enum ScanOutcome
 {
     /// <summary>Lista para QC.</summary>
