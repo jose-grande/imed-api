@@ -518,7 +518,9 @@ public sealed record ExceptionRowDto(
     decimal? Amount,
     Guid? RequestedBy,
     Guid? AuthorizedBy,
-    string? Reason);
+    string? Reason,
+    string? RequestedByName = null,
+    string? AuthorizedByName = null);
 
 /// <summary>Cuánto se descontó con cada descuento del catálogo en el rango.</summary>
 public sealed record DiscountSummaryDto(string Name, int Count, decimal Total);
@@ -548,7 +550,8 @@ public sealed record ExceptionReportDto(
 
 public sealed class GetExceptionReportHandler(
     IFiscalReportRepository repo, IServiceWaiverRepository waivers,
-    ICashRepository cash, IClinicClock clock, IHapiFhirClient hapi)
+    ICashRepository cash, IClinicClock clock, IHapiFhirClient hapi,
+    IOrganizationMemberRepository members)
 {
     /// <summary>Estados de una cita que ya no se va a atender.</summary>
     private static readonly Dictionary<string, string> CitaMuerta = new(StringComparer.Ordinal)
@@ -635,6 +638,15 @@ public sealed class GetExceptionReportHandler(
                 x.Total, RequestedBy: null, AuthorizedBy: x.CancelledBy,
                 $"Devolver con nota de crédito.{(string.IsNullOrWhiteSpace(x.Reason) ? "" : $" Motivo: {x.Reason}")}"));
         }
+
+        // Quién pidió y quién autorizó, con su nombre: el dueño no reconoce un identificador.
+        var nombres = (await members.ListByOrganizationAsync(orgId, ct))
+            .GroupBy(m => m.KeycloakUserId)
+            .ToDictionary(g => g.Key, g => g.First().DisplayName ?? g.First().Email);
+        string? NombreDe(Guid? id) => id is { } u ? nombres.GetValueOrDefault(u) : null;
+        filas = filas
+            .Select(f => f with { RequestedByName = NombreDe(f.RequestedBy), AuthorizedByName = NombreDe(f.AuthorizedBy) })
+            .ToList();
 
         return new ExceptionReportDto(
             desde, hasta,
