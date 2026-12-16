@@ -166,7 +166,7 @@ public static class LabResultsEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -265,7 +265,7 @@ public static class LabResultsEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -294,7 +294,7 @@ public static class LabResultsEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -339,7 +339,7 @@ public static class LabResultsEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 }

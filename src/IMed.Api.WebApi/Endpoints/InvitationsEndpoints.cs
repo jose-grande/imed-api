@@ -1,3 +1,4 @@
+using IMed.Api.WebApi.Http;
 using System.Security.Claims;
 using System.Text.Json;
 using IMed.Api.Application.Invitations;
@@ -57,7 +58,7 @@ public static class InvitationsEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
 
         try
@@ -86,7 +87,7 @@ public static class InvitationsEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 

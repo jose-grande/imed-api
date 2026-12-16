@@ -35,9 +35,27 @@ public sealed class ArgumentExceptionHandler(ILogger<ArgumentExceptionHandler> l
                 type = "https://tools.ietf.org/html/rfc9110#section-15.5.1",
                 title = "Solicitud inválida",
                 status = StatusCodes.Status400BadRequest,
-                detail = argEx.Message,
+                detail = argEx.ParaUsuario(),
             },
             cancellationToken);
         return true;
+    }
+}
+
+public static class ArgumentExceptionMessages
+{
+    /// <summary>
+    /// El mensaje sin la cola "(Parameter 'x')" que .NET agrega cuando se da el nombre del
+    /// parámetro: esa cola es para quien programa, y llegaba tal cual a la pantalla.
+    /// </summary>
+    public static string ParaUsuario(this ArgumentException ex)
+    {
+        var mensaje = ex.Message;
+        if (string.IsNullOrEmpty(ex.ParamName))
+        {
+            return mensaje;
+        }
+        var cola = $" (Parameter '{ex.ParamName}')";
+        return mensaje.EndsWith(cola, StringComparison.Ordinal) ? mensaje[..^cola.Length] : mensaje;
     }
 }

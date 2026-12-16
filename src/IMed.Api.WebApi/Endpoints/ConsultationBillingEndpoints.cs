@@ -116,7 +116,7 @@ public static class ConsultationBillingEndpoints
         }
         catch (ArgumentOutOfRangeException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: 400);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: 400);
         }
         await repo.SaveAsync(s, ct);
         return Results.Ok(BillingSettingsDto.From(s));
@@ -141,7 +141,7 @@ public static class ConsultationBillingEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: 400);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: 400);
         }
     }
 

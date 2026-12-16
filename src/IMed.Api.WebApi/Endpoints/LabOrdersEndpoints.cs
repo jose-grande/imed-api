@@ -69,7 +69,7 @@ public static class LabOrdersEndpoints
             var dto = await handler.HandleAsync(ToCommand(orgId.Value, null, request), ct);
             return Results.Created($"/api/lab-orders/{dto.Id}", dto);
         }
-        catch (ArgumentException ex) { return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest); }
+        catch (ArgumentException ex) { return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest); }
     }
 
     private static async Task<IResult> UpdateAsync(
@@ -82,7 +82,7 @@ public static class LabOrdersEndpoints
             var dto = await handler.HandleAsync(ToCommand(orgId.Value, id, request), ct);
             return Results.Ok(dto);
         }
-        catch (ArgumentException ex) { return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest); }
+        catch (ArgumentException ex) { return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest); }
     }
 
     private static async Task<IResult> GetAsync(

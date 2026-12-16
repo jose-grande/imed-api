@@ -151,7 +151,7 @@ public static class BillingInvoiceEndpoints
         catch (ArgumentException ex)
         {
             return Results.Problem(
-                title: "Sede inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+                title: "Sede inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
 
         var resultado = await handler.HandleAsync(new IssueInvoiceCommand(

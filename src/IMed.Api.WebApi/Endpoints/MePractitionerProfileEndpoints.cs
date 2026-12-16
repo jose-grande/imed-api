@@ -1,3 +1,4 @@
+using IMed.Api.WebApi.Http;
 using System.Security.Claims;
 using IMed.Api.Application.Practitioners;
 using IMed.Api.Domain.Practitioners;
@@ -178,7 +179,7 @@ public static class MePractitionerProfileEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
         catch (InvalidOperationException ex)
         {

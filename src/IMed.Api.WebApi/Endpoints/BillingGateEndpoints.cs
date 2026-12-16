@@ -77,7 +77,7 @@ public static class BillingGateEndpoints
         catch (ArgumentException ex)
         {
             return Results.Problem(
-                title: "Solicitud inválida", detail: ex.Message,
+                title: "Solicitud inválida", detail: ex.ParaUsuario(),
                 statusCode: StatusCodes.Status400BadRequest);
         }
     }

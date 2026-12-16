@@ -163,7 +163,7 @@ public static class LabReceptionEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -191,7 +191,7 @@ public static class LabReceptionEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -270,7 +270,7 @@ public static class LabReceptionEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -289,7 +289,7 @@ public static class LabReceptionEndpoints
         catch (ArgumentException ex)
         {
             // La sede activa pedida no existe o no es del usuario.
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -310,7 +310,7 @@ public static class LabReceptionEndpoints
         catch (ArgumentException ex)
         {
             // La sede activa pedida no existe o no es del usuario.
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -333,7 +333,7 @@ public static class LabReceptionEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -364,7 +364,7 @@ public static class LabReceptionEndpoints
         catch (ArgumentException ex)
         {
             // La sede activa pedida no existe o no es del usuario.
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -383,7 +383,7 @@ public static class LabReceptionEndpoints
         catch (ArgumentException ex)
         {
             // La sede activa pedida no existe o no es del usuario.
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -452,7 +452,7 @@ public static class LabReceptionEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
         catch (InvalidOperationException ex)
         {
@@ -480,7 +480,7 @@ public static class LabReceptionEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -503,7 +503,7 @@ public static class LabReceptionEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -531,7 +531,7 @@ public static class LabReceptionEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -552,7 +552,7 @@ public static class LabReceptionEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Solicitud inválida", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Solicitud inválida", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 

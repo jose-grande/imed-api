@@ -64,7 +64,7 @@ public static class BillingReportEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Falta la razón social", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Falta la razón social", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -89,7 +89,7 @@ public static class BillingReportEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Rango inválido", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Rango inválido", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
@@ -109,7 +109,7 @@ public static class BillingReportEndpoints
         }
         catch (ArgumentException ex)
         {
-            return Results.Problem(title: "Falta la razón social", detail: ex.Message, statusCode: StatusCodes.Status400BadRequest);
+            return Results.Problem(title: "Falta la razón social", detail: ex.ParaUsuario(), statusCode: StatusCodes.Status400BadRequest);
         }
     }
 
